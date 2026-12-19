@@ -1,6 +1,6 @@
 name: fuzz
 
-# Time-boxed fuzzing of the three targets. A crasher found here is committed
+# Time-boxed fuzzing of the four targets. A crasher found here is committed
 # under testdata/fuzz/ AND written out as a named unit test (the emulated CI
 # lanes run away from testdata/).
 
@@ -18,16 +18,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [FuzzXZ, FuzzLZMA, FuzzLZMA2]
+        include:
+          - { pkg: ., target: FuzzXZ }
+          - { pkg: ., target: FuzzLZMA }
+          - { pkg: ., target: FuzzLZMA2 }
+          - { pkg: ./lzma, target: FuzzWriterRoundTrip }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27.3'
           cache: true
-      - run: GOMEMLIMIT=2GiB go test . -run '^$' -fuzz '^${{ matrix.target }}$' -fuzztime 120s
+      - run: GOMEMLIMIT=2GiB go test ${{ matrix.pkg }} -run '^$' -fuzz '^${{ matrix.target }}$' -fuzztime 120s
       - uses: actions/upload-artifact@v5
         if: failure()
         with:
           name: crashers-${{ matrix.target }}
-          path: testdata/fuzz
+          path: ${{ matrix.pkg }}/testdata/fuzz

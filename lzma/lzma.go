@@ -1,5 +1,10 @@
 // Package lzma decodes the .lzma ("LZMA alone") format, raw LZMA2 streams and
-// headerless LZMA1 streams with an end marker (lzip members).
+// headerless LZMA1 streams with an end marker (lzip members), and encodes the
+// .lzma format ([NewWriter], [WriterConfig]).
+//
+// The encoder is a port of liblzma 5.8.4 (0BSD) and writes exactly the bytes
+// of `xz --format=lzma -<preset>`: checked for presets 0 to 9 and the extreme
+// presets 0e, 3e, 6e and 9e.
 //
 // The API mirrors the decode side of github.com/ulikunitz/xz/lzma. The
 // dictionary window is allocated lazily and never beyond MaxDictionary, so

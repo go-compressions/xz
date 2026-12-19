@@ -14,7 +14,7 @@ env:
   # The library packages whose statements the coverage gate counts. Tests of
   # one package may cover another (the xz package exercises the filters and
   # the LZMA core through real files), so coverage is measured across them.
-  COVERPKG: github.com/go-compressions/xz,github.com/go-compressions/xz/lzma,github.com/go-compressions/xz/internal/lzmacore,github.com/go-compressions/xz/internal/filter,github.com/go-compressions/xz/internal/xerr
+  COVERPKG: github.com/go-compressions/xz,github.com/go-compressions/xz/lzma,github.com/go-compressions/xz/internal/lzmacore,github.com/go-compressions/xz/internal/filter,github.com/go-compressions/xz/internal/xerr,github.com/go-compressions/xz/internal/lzmaenc
 
 jobs:
   # Native runners: amd64 and arm64. Full vet + race + 100% coverage gate.
@@ -62,7 +62,7 @@ jobs:
         run: |
           ulimit -v 2097152
           GOMEMLIMIT=256MiB ./xz.test -test.run 'Bomb|Ceiling' -test.v
-          GOMEMLIMIT=256MiB ./lzma.test -test.run 'Huge|Header|Ceiling|Dictionary' -test.v
+          GOMEMLIMIT=256MiB ./lzma.test -test.run 'Huge|Header|Ceiling|Dictionary|DictBomb' -test.v
           GOMEMLIMIT=256MiB ./core.test -test.run 'Memory|Ceiling|Literal' -test.v
 
   # 32-bit: int is 32 bits, so every size computation that touches a header
@@ -142,7 +142,7 @@ jobs:
       - name: cross-compile test binaries
         run: |
           mkdir -p /tmp/t/cov
-          for p in . ./lzma ./internal/lzmacore ./internal/filter ./internal/xerr; do
+          for p in . ./lzma ./internal/lzmacore ./internal/filter ./internal/xerr ./internal/lzmaenc; do
             n=$(echo "$p" | tr -c 'a-z0-9\n' '_')
             CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.arch }} go test -c -cover -coverpkg=$COVERPKG -o /tmp/t/$n.test $p
           done
