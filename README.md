@@ -173,6 +173,7 @@ func (r *Reader1) Unconsumed() []byte                            // read-ahead l
 func NewWriter(w io.Writer) (*Writer, error)                     // .lzma, preset 6
 func NewWriterConfig(w io.Writer, c WriterConfig) (*Writer, error)
 func DefaultWriterConfig() WriterConfig                          // preset 6, lc=3 lp=0 pb=2
+func PresetWriterConfig(preset int, extreme bool) (WriterConfig, error) // a preset's full config
 func (w *Writer) Write(p []byte) (int, error)
 func (w *Writer) Close() error                                   // flushes; does not close w
 type WriterConfig struct { Preset int; Extreme bool; DictSize uint32; LC, LP, PB int }
@@ -203,26 +204,35 @@ LZMA1 data ended by an end-of-payload marker. A uImage `-C lzma` payload
 (`lzma_encoder_presets.c`): presets 0 to 3 use the fast parser with a hash chain
 (hc3 for 0, hc4 for 1 to 3), 4 to 9 the normal (optimal) parser with the binary
 tree match finder bt4. A non-zero `DictSize` overrides the preset's dictionary;
-`LC`, `LP`, `PB` are used as given, so start from `DefaultWriterConfig()`. The output is deterministic and independent of how the
-input is split across `Write` calls.
+`LC`, `LP`, `PB` are used as given, including an explicit 0, so a configuration
+is built from `PresetWriterConfig(preset, extreme)` (or `DefaultWriterConfig()`)
+and then adjusted; a literal such as `WriterConfig{Preset: 9}`, which would
+silently mean lc=lp=pb=0, is refused with `ErrWriterConfig`, as is every value
+out of range (checked on the `int` before any narrowing). The output is
+deterministic and independent of how the input is split across `Write` calls;
+`Write` hands the underlying writer pieces of about one window, never the whole
+of a large `p`, and reports `io.ErrShortWrite` if the writer drops bytes.
 
 **Byte identity.** The encoder is a port of the liblzma 5.8.4 sources in the
 bibliography, so its output is byte-for-byte what `xz --format=lzma -T1 -<preset>`
 writes, not merely a valid stream. Checked on every synthetic input (empty, 1
 byte, zeros, repeats, random, text, mixed) and on the test binary, README and
-sources, for presets 0 to 9 and extreme 0e, 3e, 6e, 9e, plus
-`--lzma1=preset=6,dict=4096`: all identical (`TestWriterMatchesXZ`, needs `xz`;
+sources, for presets 0 to 9 and extreme 0e, 3e, 6e, 9e (the other
+extreme presets are not checked against xz), plus non-default lc/lp/pb sets and a
+1.3 MiB input through a 4 KiB dictionary (window moves) via `--lzma1=`: all
+identical (`TestWriterMatchesXZ`, needs `xz`;
 `TestWriterGolden` compares SHA-256 sums of the xz output committed in
 `lzma/testdata/lzma-alone-golden.txt`, so CI lanes without `xz` still check it).
 Each output also decodes with this module's decoder and with
 `xz -dc --format=lzma`.
 
 **Bounds.** `DictSize` is limited to 4 KiB to 1.5 GiB (`ErrWriterConfig`
-above); the encoder's window (about the dictionary plus 512 KiB) and its hash and
-tree tables are allocated from that, never from the input. The sizes are
-computed in `uint32`/`uint64` and compared with the platform `int` before any
-`make`, so a 32-bit build refuses a configuration whose tables do not fit
-(`ErrDictSize`) instead of wrapping; `TestWriterDictBomb` asserts the refusal
+above); the encoder's window (about 1.5 times the dictionary plus 512 KiB) and
+its hash and tree tables are allocated from that, never from the input: in all
+about 7.75 to 11.63 times the dictionary (97.5 MB at preset 6, 705.7 MB at
+preset 9). The sizes are computed in `uint64`, and their SUM is compared with
+the platform `int` before any `make`, so a 32-bit build refuses a configuration
+whose tables do not fit (`ErrWriterConfig`) instead of wrapping; `TestWriterDictBomb` asserts the refusal
 under a memory limit and `TestMatchFinderRefusesOversize` each clause of the
 check against a lowered limit. `FuzzWriterRoundTrip` fuzzes arbitrary data and
 configurations through encoder and decoder (corpus committed).

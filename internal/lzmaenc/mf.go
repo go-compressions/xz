@@ -90,10 +90,11 @@ func hashBytes(kind int) uint32 {
 }
 
 // newMatchFinder allocates the window and tables. It is lz_encoder_prepare
-// plus lz_encoder_init. 32-bit overflow review: sizes are validated against
-// DictSizeMax first, so keepBefore+reserve+keepAfter < 2^31 and the table
-// element counts fit in uint32 (hash <= 2^24+2^16+2^10+1, sons <= 2*(1.5 GiB+1)
-// is checked against the platform int below).
+// plus lz_encoder_init. 32-bit overflow review: the dictionary size is
+// validated against DictSizeMax first, so the window size (about 1.5 times the
+// dictionary plus 512 KiB, at most about 2.25 GiB) and the table element counts
+// (hash <= 2^24+2^16+2^10+1, sons <= 2*(1.5 GiB+1)) fit in uint32. Their SUM in
+// bytes is then checked against the platform int below, once.
 func newMatchFinder(p mfParams) (*matchFinder, error) {
 	if p.dictSize < DictSizeMin || p.dictSize > DictSizeMax || p.niceLen > p.matchLenMax {
 		return nil, ErrDictSize
@@ -101,10 +102,8 @@ func newMatchFinder(p mfParams) (*matchFinder, error) {
 	mf := &matchFinder{kind: p.kind, isBT: p.kind&0x10 != 0}
 	mf.keepSizeBefore = p.beforeSize + p.dictSize
 	mf.keepSizeAfter = p.afterSize + p.matchLenMax
+	// liblzma halves reserve above 1<<30; dictSize/2 <= 0.75 GiB, never.
 	reserve := p.dictSize / 2
-	if reserve > 1<<30 {
-		reserve /= 2
-	}
 	reserve += (p.beforeSize+p.matchLenMax+p.afterSize)/2 + 1<<19
 	mf.size = mf.keepSizeBefore + reserve + mf.keepSizeAfter
 	mf.matchLenMax = p.matchLenMax
@@ -112,20 +111,7 @@ func newMatchFinder(p mfParams) (*matchFinder, error) {
 	mf.cyclicSize = p.dictSize + 1
 
 	hb := hashBytes(p.kind)
-	hs := p.dictSize - 1
-	hs |= hs >> 1
-	hs |= hs >> 2
-	hs |= hs >> 4
-	hs |= hs >> 8
-	hs >>= 1
-	hs |= 0xFFFF
-	if hs > 1<<24 {
-		if hb == 3 {
-			hs = 1<<24 - 1
-		} else {
-			hs >>= 1
-		}
-	}
+	hs := hashMask(p.dictSize, hb)
 	mf.hashMask = hs
 	hs++
 	if hb > 2 {
@@ -148,8 +134,7 @@ func newMatchFinder(p mfParams) (*matchFinder, error) {
 		}
 	}
 
-	if uint64(mf.size)+memcmpExtra > uint64(maxInt) ||
-		uint64(mf.hashCount) > uint64(maxInt)/4 || uint64(mf.sonsCount) > uint64(maxInt)/4 {
+	if uint64(mf.size)+memcmpExtra+4*uint64(mf.hashCount)+4*uint64(mf.sonsCount) > uint64(maxInt) {
 		return nil, ErrDictSize
 	}
 	mf.buffer = make([]byte, int(mf.size)+memcmpExtra)
@@ -159,14 +144,33 @@ func newMatchFinder(p mfParams) (*matchFinder, error) {
 	return mf, nil
 }
 
+// hashMask is the mask of the main hash table for a dictionary size and a
+// hash width in bytes (3 or 4), as lz_encoder_prepare computes it: the
+// smallest 2^k-1 covering half the dictionary, at least 0xFFFF, and capped
+// near 16 MiB entries.
+func hashMask(dictSize, hb uint32) uint32 {
+	hs := dictSize - 1
+	hs |= hs >> 1
+	hs |= hs >> 2
+	hs |= hs >> 4
+	hs |= hs >> 8
+	hs >>= 1
+	hs |= 0xFFFF
+	if hs > 1<<24 {
+		if hb == 3 {
+			hs = 1<<24 - 1
+		} else {
+			hs >>= 1
+		}
+	}
+	return hs
+}
+
 // maxInt is the largest int of the platform; a variable so that a test can
 // stand in for a 32-bit platform.
 var maxInt = int(^uint(0) >> 1)
 
 func (mf *matchFinder) avail() uint32 { return mf.writePos - mf.readPos }
-
-// unencoded is mf_unencoded.
-func (mf *matchFinder) position() uint32 { return mf.readPos - mf.readAhead }
 
 // moveWindow is move_window.
 func (mf *matchFinder) moveWindow() {

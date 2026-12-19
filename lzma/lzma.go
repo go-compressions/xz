@@ -3,7 +3,8 @@
 // .lzma format ([NewWriter], [WriterConfig]).
 //
 // The encoder is a port of liblzma 5.8.4 (0BSD) and writes exactly the bytes
-// of `xz --format=lzma -<preset>`, presets 0 to 9 and extreme.
+// of `xz --format=lzma -<preset>`: checked for presets 0 to 9 and the extreme
+// presets 0e, 3e, 6e and 9e.
 //
 // The API mirrors the decode side of github.com/ulikunitz/xz/lzma. The
 // dictionary window is allocated lazily and never beyond MaxDictionary, so

@@ -56,22 +56,22 @@ func TestMatchFinderRefusesOversize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each clause of the guard has its own threshold; maxInt just below any
-	// of them must refuse, the largest one must accept.
-	thr := []int{int(mf.size) + memcmpExtra, 4 * int(mf.hashCount), 4 * int(mf.sonsCount)}
-	hi := 0
-	for _, x := range thr {
-		hi = max(hi, x)
-	}
-	for i, x := range thr {
-		maxInt = x - 1
-		if _, err := newMatchFinder(p); !errors.Is(err, ErrDictSize) {
-			t.Errorf("threshold %d (%d): maxInt-1 accepted", i, x)
+	// The guard checks the SUM of the three allocations, not each: maxInt
+	// just below the sum must refuse although each table alone fits, and the
+	// sum itself must accept.
+	sum := int(mf.size) + memcmpExtra + 4*int(mf.hashCount) + 4*int(mf.sonsCount)
+	for _, part := range []int{int(mf.size) + memcmpExtra, 4 * int(mf.hashCount), 4 * int(mf.sonsCount)} {
+		if part > sum-1 {
+			t.Fatalf("part %d does not fit below the sum %d", part, sum)
 		}
 	}
-	maxInt = hi
+	maxInt = sum - 1
+	if _, err := newMatchFinder(p); !errors.Is(err, ErrDictSize) {
+		t.Errorf("maxInt = sum-1 accepted: %v", err)
+	}
+	maxInt = sum
 	if _, err := newMatchFinder(p); err != nil {
-		t.Fatalf("maxInt = largest threshold: %v", err)
+		t.Fatalf("maxInt = sum: %v", err)
 	}
 }
 

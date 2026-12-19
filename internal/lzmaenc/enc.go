@@ -447,10 +447,18 @@ func (e *Encoder) encodeEOPM(position uint32) {
 // Write feeds input and appends compressed bytes to the pending output.
 func (e *Encoder) Write(p []byte) {
 	for len(p) > 0 {
-		n := e.mf.fill(p, false)
-		p = p[n:]
-		e.run(false)
+		p = p[e.Feed(p):]
 	}
+}
+
+// Feed consumes a prefix of p (at most about one window), encodes what the
+// window allows and returns the length of that prefix, at least 1 for a
+// non-empty p. A caller that drains [Encoder.Output] between calls bounds the
+// pending output by one window instead of by len(p).
+func (e *Encoder) Feed(p []byte) int {
+	n := e.mf.fill(p, false)
+	e.run(false)
+	return n
 }
 
 // Finish encodes the remaining input, the end-of-payload marker and flushes

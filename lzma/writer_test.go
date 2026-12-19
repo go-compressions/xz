@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -117,8 +118,80 @@ func parseArg(k string) (name string, preset int, ext bool) {
 	return
 }
 
+// Extra golden entries pin what the preset grid cannot: non-default
+// lc/lp/pb (a wrong literal or position mask changes the stream) and an input
+// longer than the window of a small dictionary (a window move that mishandles
+// offsets changes it). Keys read "<input>/-<preset>[e],lc=,lp=,pb=,dict=";
+// xz is given the same through --lzma1.
+type extraSpec struct {
+	input      string
+	preset     int
+	ext        bool
+	lc, lp, pb int
+	dictSize   uint32
+}
+
+func (s extraSpec) key() string {
+	e := ""
+	if s.ext {
+		e = "e"
+	}
+	return fmt.Sprintf("%s/-%d%s,lc=%d,lp=%d,pb=%d,dict=%d", s.input, s.preset, e, s.lc, s.lp, s.pb, s.dictSize)
+}
+
+func (s extraSpec) xzArgs() []string {
+	e := ""
+	if s.ext {
+		e = "e"
+	}
+	return []string{fmt.Sprintf("--lzma1=preset=%d%s,lc=%d,lp=%d,pb=%d,dict=%d", s.preset, e, s.lc, s.lp, s.pb, s.dictSize)}
+}
+
+func (s extraSpec) config() lzma.WriterConfig {
+	c := cfg(s.preset, s.ext)
+	c.LC, c.LP, c.PB, c.DictSize = s.lc, s.lp, s.pb, s.dictSize
+	return c
+}
+
+func extraSpecs() []extraSpec {
+	var out []extraSpec
+	for _, lcp := range [][3]int{{1, 3, 0}, {4, 0, 4}, {0, 4, 1}, {0, 0, 0}} {
+		for _, p := range []int{0, 3, 6} {
+			out = append(out, extraSpec{"mix", p, false, lcp[0], lcp[1], lcp[2], 65536})
+		}
+	}
+	out = append(out, extraSpec{"mix", 3, true, 2, 2, 3, 65536})
+	for _, p := range []int{0, 3, 6} {
+		out = append(out, extraSpec{"big", p, false, 3, 0, 2, 4096})
+	}
+	out = append(out, extraSpec{"big", 9, true, 3, 0, 2, 4096})
+	return out
+}
+
+// bigInput is about 1.3 MiB of literals and repeats, longer than the window of
+// a 4096-byte dictionary (about 520 KiB) so that the window moves twice.
+func bigInput() []byte {
+	rng := rand.New(rand.NewSource(7))
+	b := make([]byte, 0, 1400000)
+	for len(b) < 1300000 {
+		if rng.Intn(4) == 0 || len(b) < 64 {
+			lit := make([]byte, rng.Intn(200)+1)
+			rng.Read(lit)
+			b = append(b, lit...)
+		} else {
+			n := rng.Intn(300) + 2
+			d := rng.Intn(min(len(b), 3000)) + 1
+			for i := 0; i < n; i++ {
+				b = append(b, b[len(b)-d])
+			}
+		}
+	}
+	return b
+}
+
 func TestWriterGolden(t *testing.T) {
 	corpus := writerCorpus(t)
+	corpus["big"] = bigInput()
 	if *updateGolden {
 		xz := xzPath(t)
 		var b strings.Builder
@@ -131,6 +204,10 @@ func TestWriterGolden(t *testing.T) {
 			sum := sha256.Sum256(xzCompress(t, xz, []string{arg}, corpus[name]))
 			fmt.Fprintf(&b, "%s %x\n", k, sum)
 		}
+		for _, s := range extraSpecs() {
+			sum := sha256.Sum256(xzCompress(t, xz, s.xzArgs(), corpus[s.input]))
+			fmt.Fprintf(&b, "%s %x\n", s.key(), sum)
+		}
 		if err := os.WriteFile(filepath.FromSlash(goldenFile), []byte(b.String()), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -142,8 +219,21 @@ func TestWriterGolden(t *testing.T) {
 		want[f[0]] = f[1]
 	}
 	keys := goldenKeys()
-	if len(want) != len(keys) {
-		t.Fatalf("golden has %d entries, corpus needs %d", len(want), len(keys))
+	if len(want) != len(keys)+len(extraSpecs()) {
+		t.Fatalf("golden has %d entries, corpus needs %d", len(want), len(keys)+len(extraSpecs()))
+	}
+	for _, s := range extraSpecs() {
+		t.Run(s.key(), func(t *testing.T) {
+			// Under -short the emulated lanes run this: keep the big input
+			// to the two cheapest presets.
+			if testing.Short() && s.input == "big" && s.preset > 3 {
+				t.Skip("short")
+			}
+			sum := sha256.Sum256(compress(t, s.config(), corpus[s.input], 0))
+			if got := fmt.Sprintf("%x", sum); got != want[s.key()] {
+				t.Fatalf("output differs from xz: sha256 %s, want %s", got, want[s.key()])
+			}
+		})
 	}
 	for _, k := range keys {
 		name, p, ext := parseArg(k)
@@ -311,23 +401,195 @@ func TestWriterChunkingIndependent(t *testing.T) {
 	}
 }
 
-func TestWriterConfigErrors(t *testing.T) {
-	bad := []lzma.WriterConfig{
-		{Preset: 10, LC: 3, PB: 2},
-		{Preset: -1, LC: 3, PB: 2},
-		{Preset: 6, LC: 3, PB: 5},
-		{Preset: 6, LC: 4, LP: 1, PB: 2},
-		{Preset: 6, LC: 3, PB: 2, DictSize: 4095},
-		{Preset: 6, LC: 3, PB: 2, DictSize: lzma.MaxDictSize + 1},
-		{Preset: 6, LC: 3, PB: 2, DictSize: 1 << 31},
+// hugeInt returns v shifted left by 32 when int is 64 bits wide, and v
+// unchanged otherwise: the 64-bit values that used to alias small ones when
+// truncated to uint32 (a constant 1<<32+6 would not compile on 32-bit).
+func hugeInt(v int) int {
+	if strconv.IntSize == 64 {
+		return v + 1<<(strconv.IntSize/2)
 	}
-	for i, c := range bad {
-		if _, err := lzma.NewWriterConfig(io.Discard, c); err == nil {
-			t.Errorf("config %d accepted: %+v", i, c)
+	return v + 100 // out of range for every field on 32-bit
+}
+
+func TestWriterConfigErrors(t *testing.T) {
+	mod := func(f func(c *lzma.WriterConfig)) lzma.WriterConfig {
+		c := cfg(6, false)
+		f(&c)
+		return c
+	}
+	bad := map[string]lzma.WriterConfig{
+		"preset 10":         mod(func(c *lzma.WriterConfig) { c.Preset = 10 }),
+		"preset -1":         mod(func(c *lzma.WriterConfig) { c.Preset = -1 }),
+		"preset max int":    mod(func(c *lzma.WriterConfig) { c.Preset = math.MaxInt }),
+		"preset min int":    mod(func(c *lzma.WriterConfig) { c.Preset = math.MinInt }),
+		"preset 2^32+6":     mod(func(c *lzma.WriterConfig) { c.Preset = hugeInt(6) }),
+		"preset -(2^32)+6":  mod(func(c *lzma.WriterConfig) { c.Preset = 6 - hugeInt(0) }),
+		"lc 5":              mod(func(c *lzma.WriterConfig) { c.LC = 5 }),
+		"lc -1":             mod(func(c *lzma.WriterConfig) { c.LC = -1 }),
+		"lc 2^32+3":         mod(func(c *lzma.WriterConfig) { c.LC = hugeInt(3) }),
+		"lc min int":        mod(func(c *lzma.WriterConfig) { c.LC = math.MinInt }),
+		"lp 5":              mod(func(c *lzma.WriterConfig) { c.LP = 5 }),
+		"lp -1":             mod(func(c *lzma.WriterConfig) { c.LP = -1 }),
+		"lp 2^32":           mod(func(c *lzma.WriterConfig) { c.LP = hugeInt(0) }),
+		"pb 5":              mod(func(c *lzma.WriterConfig) { c.PB = 5 }),
+		"pb -1":             mod(func(c *lzma.WriterConfig) { c.PB = -1 }),
+		"pb 2^32+2":         mod(func(c *lzma.WriterConfig) { c.PB = hugeInt(2) }),
+		"pb max int":        mod(func(c *lzma.WriterConfig) { c.PB = math.MaxInt }),
+		"lc+lp 5":           mod(func(c *lzma.WriterConfig) { c.LC, c.LP = 4, 1 }),
+		"dict 4095":         mod(func(c *lzma.WriterConfig) { c.DictSize = 4095 }),
+		"dict max+1":        mod(func(c *lzma.WriterConfig) { c.DictSize = lzma.MaxDictSize + 1 }),
+		"dict 2^31":         mod(func(c *lzma.WriterConfig) { c.DictSize = 1 << 31 }),
+		"zero value":        {},
+		"literal":           {Preset: 9, LC: 3, PB: 2},
+		"literal with dict": {Preset: 6, LC: 3, PB: 2, DictSize: 4096},
+	}
+	for name, c := range bad {
+		_, err := lzma.NewWriterConfig(io.Discard, c)
+		if !errors.Is(err, lzma.ErrWriterConfig) {
+			t.Errorf("%s: accepted or wrong error: %v", name, err)
 		}
 	}
-	if _, err := lzma.NewWriterConfig(io.Discard, lzma.WriterConfig{Preset: 6, LC: 3, PB: 2, DictSize: 4096}); err != nil {
+	c := cfg(6, false)
+	c.DictSize = 4096
+	if _, err := lzma.NewWriterConfig(io.Discard, c); err != nil {
 		t.Fatal(err)
+	}
+	// The cause is kept, not dropped.
+	c.DictSize = 4095
+	_, err := lzma.NewWriterConfig(io.Discard, c)
+	if err == nil || err.Error() == lzma.ErrWriterConfig.Error() {
+		t.Fatalf("the underlying error was dropped: %v", err)
+	}
+}
+
+func TestPresetWriterConfig(t *testing.T) {
+	for p := range 10 {
+		for _, ext := range []bool{false, true} {
+			c, err := lzma.PresetWriterConfig(p, ext)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Preset != p || c.Extreme != ext || c.LC != 3 || c.LP != 0 || c.PB != 2 || c.DictSize != 0 {
+				t.Errorf("preset %d%v: %+v", p, ext, c)
+			}
+		}
+	}
+	for _, p := range []int{-1, 10, math.MaxInt, math.MinInt, hugeInt(6)} {
+		if _, err := lzma.PresetWriterConfig(p, false); !errors.Is(err, lzma.ErrWriterConfig) {
+			t.Errorf("preset %d: %v", p, err)
+		}
+	}
+	if c := lzma.DefaultWriterConfig(); c.Preset != 6 || c.Extreme || c.LC != 3 || c.PB != 2 {
+		t.Errorf("default: %+v", c)
+	}
+}
+
+// An explicit lc=lp=pb=0 stays expressible, and differs from the preset's.
+func TestWriterExplicitZeroLiteralParams(t *testing.T) {
+	data := writerCorpus(t)["words"][:50000]
+	c := cfg(6, false)
+	c.LC, c.LP, c.PB = 0, 0, 0
+	z := compress(t, c, data, 0)
+	if z[0] != 0 {
+		t.Fatalf("props byte %#x, want 0", z[0])
+	}
+	if bytes.Equal(z, compress(t, cfg(6, false), data, 0)) {
+		t.Fatal("lc=lp=pb=0 gave the default stream")
+	}
+}
+
+// shortWriter accepts one byte less than asked and reports success.
+type shortWriter struct{ calls int }
+
+func (s *shortWriter) Write(p []byte) (int, error) {
+	s.calls++
+	if len(p) == 0 {
+		return 0, nil
+	}
+	return len(p) - 1, nil
+}
+
+func TestWriterShortWrite(t *testing.T) {
+	// On the header.
+	w, _ := lzma.NewWriter(&shortWriter{})
+	if _, err := w.Write([]byte("abc")); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("Write = %v", err)
+	}
+	if err := w.Close(); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("Close = %v", err)
+	}
+	// On the output only: the header goes through whole.
+	hdr := &headerThenShort{}
+	w, _ = lzma.NewWriter(hdr)
+	if _, err := w.Write([]byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("Close = %v", err)
+	}
+	// On the output of a Write.
+	hdr = &headerThenShort{}
+	w, _ = lzma.NewWriter(hdr)
+	big := make([]byte, 3<<20)
+	rand.New(rand.NewSource(5)).Read(big)
+	if _, err := w.Write(big); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("Write of random data = %v", err)
+	}
+}
+
+// headerThenShort takes the first write (the header) whole, then drops a byte.
+type headerThenShort struct{ calls int }
+
+func (s *headerThenShort) Write(p []byte) (int, error) {
+	s.calls++
+	if s.calls == 1 {
+		return len(p), nil
+	}
+	return len(p) - 1, nil
+}
+
+// recordWriter keeps the size of the largest single write and fails after
+// failAfter bytes when failAfter > 0.
+type recordWriter struct {
+	maxWrite, total, failAfter int
+}
+
+func (r *recordWriter) Write(p []byte) (int, error) {
+	r.maxWrite = max(r.maxWrite, len(p))
+	r.total += len(p)
+	if r.failAfter > 0 && r.total > r.failAfter {
+		return 0, errBoom
+	}
+	return len(p), nil
+}
+
+// TestWriterBoundsBuffering: one large Write reaches the underlying writer in
+// pieces of about one window, and an underlying error stops the compression
+// of the rest of p.
+func TestWriterBoundsBuffering(t *testing.T) {
+	data := make([]byte, 6<<20)
+	rand.New(rand.NewSource(3)).Read(data)
+	c := cfg(0, false)
+	c.DictSize = 4096
+	rec := &recordWriter{}
+	w, err := lzma.NewWriterConfig(rec, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := w.Write(data); n != len(data) || err != nil {
+		t.Fatalf("Write = %d, %v", n, err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if rec.maxWrite > 2<<20 {
+		t.Fatalf("one underlying write of %d bytes for a 6 MiB Write", rec.maxWrite)
+	}
+	rec = &recordWriter{failAfter: 1 << 20}
+	w, _ = lzma.NewWriterConfig(rec, c)
+	n, err := w.Write(data)
+	if !errors.Is(err, errBoom) || n >= len(data)/2 {
+		t.Fatalf("Write = %d, %v: the failure was seen only after most of p was compressed", n, err)
 	}
 }
 

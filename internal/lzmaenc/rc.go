@@ -115,8 +115,6 @@ func (rc *rangeEncoder) reset() {
 	rc.pos = 0
 }
 
-func (rc *rangeEncoder) forget() { rc.count = 0 }
-
 func (rc *rangeEncoder) bit(prob *uint16, bit uint32) {
 	rc.symbols[rc.count] = uint8(bit)
 	rc.probs[rc.count] = prob
