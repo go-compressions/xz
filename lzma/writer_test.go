@@ -3,6 +3,7 @@ package lzma_test
 import (
 	"bytes"
 	"crypto/sha256"
+	_ "embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -81,6 +82,12 @@ func writerCorpus(t testing.TB) map[string][]byte {
 // `go test ./lzma -run TestWriterMatchesXZ -update-golden` (needs xz).
 const goldenFile = "testdata/lzma-alone-golden.txt"
 
+// goldenData is embedded: the emulated CI lanes run the compiled test binary
+// outside the source tree.
+//
+//go:embed testdata/lzma-alone-golden.txt
+var goldenData string
+
 var updateGolden = flag.Bool("update-golden", false, "rewrite "+goldenFile+" from the xz command")
 
 func goldenKeys() []string {
@@ -129,12 +136,8 @@ func TestWriterGolden(t *testing.T) {
 		}
 		return
 	}
-	raw, err := os.ReadFile(filepath.FromSlash(goldenFile))
-	if err != nil {
-		t.Fatal(err)
-	}
 	want := map[string]string{}
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+	for _, line := range strings.Split(strings.TrimSpace(goldenData), "\n") {
 		f := strings.Fields(line)
 		want[f[0]] = f[1]
 	}
