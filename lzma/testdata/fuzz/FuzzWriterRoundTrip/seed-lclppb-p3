@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("the quick brown fox jumps over the lazy dog; the quick brown fox jumps over the lazy dog again")
+uint8(3)
+uint8(244)

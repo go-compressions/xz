@@ -93,7 +93,8 @@ func hashBytes(kind int) uint32 {
 // plus lz_encoder_init. 32-bit overflow review: the dictionary size is
 // validated against DictSizeMax first, so the window size (about 1.5 times the
 // dictionary plus 512 KiB, at most about 2.25 GiB) and the table element counts
-// (hash <= 2^24+2^16+2^10+1, sons <= 2*(1.5 GiB+1)) fit in uint32. Their SUM in
+// (hash <= 2^24+2^10 for 3-byte hashes, <= 2^29+2^16+2^10 for 4-byte hashes,
+// see hashMask; sons <= 2*(1.5 GiB+1)) fit in uint32. Their SUM in
 // bytes is then checked against the platform int below, once.
 func newMatchFinder(p mfParams) (*matchFinder, error) {
 	if p.dictSize < DictSizeMin || p.dictSize > DictSizeMax || p.niceLen > p.matchLenMax {
@@ -146,8 +147,10 @@ func newMatchFinder(p mfParams) (*matchFinder, error) {
 
 // hashMask is the mask of the main hash table for a dictionary size and a
 // hash width in bytes (3 or 4), as lz_encoder_prepare computes it: the
-// smallest 2^k-1 covering half the dictionary, at least 0xFFFF, and capped
-// near 16 MiB entries.
+// smallest 2^k-1 covering half the dictionary, at least 0xFFFF. A mask above
+// 2^24 is capped at 2^24-1 for 3-byte hashes (16 Mi entries) but only halved
+// for 4-byte hashes, which reach 2^29-1 (512 Mi entries, 2 GiB) at the
+// largest dictionary size.
 func hashMask(dictSize, hb uint32) uint32 {
 	hs := dictSize - 1
 	hs |= hs >> 1

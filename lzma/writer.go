@@ -12,8 +12,8 @@ import (
 // Dictionary size bounds accepted by [NewWriterConfig]. The upper bound is
 // liblzma's LZMA_DICT_SIZE_MAX (1.5 GiB). The encoder allocates a window of
 // about 1.5 times the dictionary size plus 512 KiB, and match-finder tables;
-// the total is roughly 8 to 12 times the dictionary size (measured: preset 6,
-// 97.5 MB; preset 9, 705.7 MB), so a caller that takes the
+// the total is roughly 7.75 to 11.63 times the dictionary size (measured:
+// preset 6, 97.5 MB; preset 9, 705.7 MB), so a caller that takes the
 // dictionary size from untrusted input must lower it itself.
 const (
 	MinDictSize = lzmaenc.DictSizeMin
@@ -154,7 +154,10 @@ func (z *Writer) drain() error {
 // output is bounded by about one window (the dictionary size plus a few
 // hundred KiB) whatever len(p) is, and an error of the underlying writer is
 // seen before the rest of p is compressed. On an error it returns the number
-// of bytes of p whose output was written, and the error is sticky.
+// of bytes of p consumed by the encoder in the windows before the failing one.
+// It is not a count of bytes whose output reached the underlying writer (the
+// range coder holds back a few bytes), and the bytes of the failing window were
+// consumed too but are not counted. The error is sticky.
 func (z *Writer) Write(p []byte) (int, error) {
 	if z.err != nil {
 		return 0, z.err
