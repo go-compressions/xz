@@ -118,8 +118,105 @@ func TestPresetTable(t *testing.T) {
 			t.Errorf("preset %de: %+v", lvl, e)
 		}
 	}
-	if _, ok := PresetOptions(10, false); ok {
-		t.Error("preset 10 accepted")
+	noPanic(t, "preset 10", func() {
+		if _, ok := PresetOptions(10, false); ok {
+			t.Error("preset 10 accepted")
+		}
+	})
+}
+
+// noPanic runs f and turns a panic into a test failure, so that a broken
+// invariant is reported as an assertion about what was being checked.
+func noPanic(t *testing.T, what string, f func()) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("%s: panicked: %v", what, r)
+		}
+	}()
+	f()
+}
+
+// encodeAll feeds data to a new encoder and returns it finished.
+func encodeAll(t *testing.T, o Options, data []byte) *Encoder {
+	t.Helper()
+	e, err := New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noPanic(t, "encode", func() {
+		e.Write(data)
+		e.Finish()
+	})
+	return e
+}
+
+func TestNewReportsMatchFinderFailure(t *testing.T) {
+	old := maxInt
+	defer func() { maxInt = old }()
+	maxInt = 1 << 10 // far below any window
+	o, _ := PresetOptions(6, false)
+	if e, err := New(o); !errors.Is(err, ErrDictSize) || e != nil {
+		t.Fatalf("New with a window that does not fit: %v, %v", e, err)
+	}
+}
+
+// repeatedBlocks is pseudo-random data where long runs are copies of earlier
+// stretches, so hash candidates collide and the chain walk finds full matches.
+func repeatedBlocks() []byte {
+	x := uint32(99)
+	next := func(n int) int {
+		x = x*1664525 + 1013904223
+		return int(x>>8) % n
+	}
+	var d []byte
+	for len(d) < 200000 {
+		if len(d) < 1000 || next(3) == 0 {
+			for i := next(300) + 1; i > 0; i-- {
+				d = append(d, byte(next(256)))
+			}
+			continue
+		}
+		s := next(len(d) - 400)
+		d = append(d, d[s:s+next(400)+1]...)
+	}
+	return d
+}
+
+// TestShortcutsAreTaken asserts the performance early-outs fire: they leave
+// the output unchanged, so only their counters can show they exist.
+func TestShortcutsAreTaken(t *testing.T) {
+	zeros := make([]byte, 100000)
+	rnd := make([]byte, 5000)
+	x := uint32(12345)
+	for i := range rnd {
+		x = x*1664525 + 1013904223
+		rnd[i] = byte(x >> 24)
+	}
+	for _, c := range []struct {
+		name   string
+		level  uint32
+		data   []byte
+		hit    int
+		mfHits bool
+	}{
+		{"fast end", 1, []byte("abc"), hitFastEnd, false},
+		{"fast nice", 1, append(append([]byte{}, rnd[:2000]...), rnd[100:900]...), hitFastNice, false},
+		{"norm end", 6, []byte("abc"), hitNormEnd, false},
+		{"norm literal", 6, rnd, hitNormLit, false},
+		{"hc3 full", 0, zeros, hitHC3Full, true},
+		{"hc4 full", 1, zeros, hitHC4Full, true},
+		{"hc chain", 1, repeatedBlocks(), hitHCChain, true},
+	} {
+		o, _ := PresetOptions(c.level, false)
+		e := encodeAll(t, o, c.data)
+		got := e.hits[c.hit]
+		if c.mfHits {
+			got = e.mf.hits[c.hit]
+		}
+		if got == 0 {
+			t.Errorf("%s: early-out never taken", c.name)
+		}
 	}
 }
 

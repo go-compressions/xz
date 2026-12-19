@@ -5,7 +5,9 @@
 
 A pure-Go (`CGO_ENABLED=0`) **decoder** for `.xz`, raw **LZMA2** and `.lzma`
 ("LZMA alone") whose memory follows the decoded data, not the sizes a header
-declares.
+declares, and an **encoder** for `.lzma` (`lzma.NewWriter`, a port of liblzma
+whose output is byte-identical to `xz --format=lzma`; see
+[The `.lzma` encoder](#the-lzma-encoder)).
 
 ```go
 import "github.com/go-compressions/xz"
@@ -47,6 +49,7 @@ block, the header declaring a large dictionary):
 | XZ Utils [`liblzma/lzma/lzma2_decoder.c`](https://github.com/tukaani-project/xz/blob/master/src/liblzma/lzma/lzma2_decoder.c) | LZMA2 chunk control bytes: dictionary / state / properties resets, uncompressed chunks, chunk size checks | 0BSD (SPDX header) |
 | XZ Utils `liblzma/simple/*.c`, `liblzma/delta/delta_decoder.c` | the Delta and BCJ filters (x86, PowerPC, IA-64, ARM, ARM Thumb, SPARC, ARM64, RISC-V) | 0BSD |
 | XZ Utils [`tests/files`](https://github.com/tukaani-project/xz/tree/master/tests/files) and its README | 80 conformance files (25 good, 50 bad, 5 unsupported), embedded under `internal/testfiles/data/xz-utils` | 0BSD (README of that directory) |
+| XZ Utils `liblzma/common/alone_encoder.c`, `lzma/lzma_encoder.c`, `lzma_encoder_optimum_fast.c`, `lzma_encoder_optimum_normal.c`, `lzma_encoder_presets.c`, `lzma/fastpos.h`, `lz/lz_encoder.c`, `lz/lz_encoder_mf.c` (hc3, hc4, bt4), `rangecoder/range_encoder.h` (5.8.4) | the `.lzma` encoder (`internal/lzmaenc`): ported function by function, it is the equality oracle | 0BSD (SPDX header) |
 | Linux `lib/xz/xz_dec_bcj.c` (0BSD) and `fs/squashfs/xz_wrapper.c` (GPL-2.0-or-later, **read only, nothing copied**) | which filters squashfs images can use (below) | — |
 
 All of it is public domain or 0BSD except the squashfs wrapper, which was only
@@ -166,6 +169,15 @@ func DictCapFromProp(prop byte) (uint32, error)                  // the 7z / xz 
 func (c Reader1Config) NewReader1(r io.Reader) (*Reader1, error) // headerless LZMA1 with end marker (lzip)
 type Reader1Config struct { LC, LP, PB uint; DictCap, MaxDictionary int }
 func (r *Reader1) Unconsumed() []byte                            // read-ahead left over after io.EOF
+
+func NewWriter(w io.Writer) (*Writer, error)                     // .lzma, preset 6
+func NewWriterConfig(w io.Writer, c WriterConfig) (*Writer, error)
+func DefaultWriterConfig() WriterConfig                          // preset 6, lc=3 lp=0 pb=2
+func (w *Writer) Write(p []byte) (int, error)
+func (w *Writer) Close() error                                   // flushes; does not close w
+type WriterConfig struct { Preset int; Extreme bool; DictSize uint32; LC, LP, PB int }
+const MinDictSize, MaxDictSize = 4096, 3 << 29
+var ErrWriterConfig, ErrWriterClosed error
 ```
 
 `Reader1` decodes the headerless LZMA1 coding inside an lzip member (lc, lp, pb
@@ -177,6 +189,57 @@ follow the stream (the lzip trailer, the next member) are returned by
 Both packages re-export the same error variables. All readers are streaming
 `io.Reader`s. The `.xz` reader reads from the source exactly the bytes it uses
 (no read-ahead); the `.lzma` reader buffers 32 KiB.
+
+## The `.lzma` encoder
+
+`lzma.NewWriter(w)` writes the legacy `.lzma` ("LZMA alone") format that U-Boot
+and the Linux kernel decompressors read: a 13-byte header (properties byte
+`(pb*5+lp)*9+lc`, the dictionary size rounded up to 2^n or 2^n+2^(n-1) as
+`alone_encoder.c` does, an unknown uncompressed size of eight `0xFF`), then
+LZMA1 data ended by an end-of-payload marker. A uImage `-C lzma` payload
+(`IH_COMP_LZMA`) starts `5d 00` with the default `lc=3 lp=0 pb=2`.
+
+`WriterConfig.Preset` 0 to 9 (plus `Extreme`) selects liblzma's presets
+(`lzma_encoder_presets.c`): presets 0 to 3 use the fast parser with a hash chain
+(hc3 for 0, hc4 for 1 to 3), 4 to 9 the normal (optimal) parser with the binary
+tree match finder bt4. A non-zero `DictSize` overrides the preset's dictionary;
+`LC`, `LP`, `PB` are used as given, so start from `DefaultWriterConfig()`. The output is deterministic and independent of how the
+input is split across `Write` calls.
+
+**Byte identity.** The encoder is a port of the liblzma 5.8.4 sources in the
+bibliography, so its output is byte-for-byte what `xz --format=lzma -T1 -<preset>`
+writes, not merely a valid stream. Checked on every synthetic input (empty, 1
+byte, zeros, repeats, random, text, mixed) and on the test binary, README and
+sources, for presets 0 to 9 and extreme 0e, 3e, 6e, 9e, plus
+`--lzma1=preset=6,dict=4096`: all identical (`TestWriterMatchesXZ`, needs `xz`;
+`TestWriterGolden` compares SHA-256 sums of the xz output committed in
+`lzma/testdata/lzma-alone-golden.txt`, so CI lanes without `xz` still check it).
+Each output also decodes with this module's decoder and with
+`xz -dc --format=lzma`.
+
+**Bounds.** `DictSize` is limited to 4 KiB to 1.5 GiB (`ErrWriterConfig`
+above); the encoder's window (about the dictionary plus 512 KiB) and its hash and
+tree tables are allocated from that, never from the input. The sizes are
+computed in `uint32`/`uint64` and compared with the platform `int` before any
+`make`, so a 32-bit build refuses a configuration whose tables do not fit
+(`ErrDictSize`) instead of wrapping; `TestWriterDictBomb` asserts the refusal
+under a memory limit and `TestMatchFinderRefusesOversize` each clause of the
+check against a lowered limit. `FuzzWriterRoundTrip` fuzzes arbitrary data and
+configurations through encoder and decoder (corpus committed).
+
+**Not yet.** The encoder is the first step of
+[#11](https://github.com/go-compressions/xz/issues/11): raw LZMA2 and the `.xz`
+container writer come next and reuse `internal/lzmaenc`. The match finder and
+parser are chosen by the preset only (hc3, hc4, bt4); liblzma's other finders
+(hc3/bt2/bt3 as options, `nice_len` and `depth` knobs) and multi-threading are
+not offered. `internal/lzmaenc` is verified by
+the byte-identity oracle and by `mutsweep` rather than the 100% coverage gate,
+which counts `lzma/writer.go`.
+
+Encoder performance: not measured in this change (the host's 1-minute load was
+above 40, far over the limit of 8 below which a figure means something). The
+table of presets 0, 6 and 9 against `xz --format=lzma -T1` is to be added when
+the machine allows it.
 
 ## Tests
 
@@ -281,8 +344,9 @@ go-asmgen and checked against this pure-Go decoder, is the next step.
 
 ```text
 .                      package xz: container, checks, filter chain
-lzma/                  package lzma: .lzma and raw LZMA2
+lzma/                  package lzma: .lzma (reader and writer) and raw LZMA2
 internal/lzmacore/     LZMA decoder (port of LzmaSpec.cpp), lazy window, LZMA2 chunks
+internal/lzmaenc/      LZMA1 encoder (port of liblzma): range coder, hc3/hc4/bt4, fast and normal parsers
 internal/filter/       Delta and BCJ filters
 internal/xerr/         shared error values
 internal/testfiles/    embedded fixtures (xz CLI + XZ Utils tests/files)

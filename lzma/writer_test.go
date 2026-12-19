@@ -3,6 +3,7 @@ package lzma_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -155,6 +157,13 @@ func TestWriterGolden(t *testing.T) {
 }
 
 func compress(t testing.TB, c lzma.WriterConfig, data []byte, chunk int) []byte {
+	// A panic inside the encoder is reported as a failed comparison of this
+	// input, not as a crash that hides which check broke.
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("encoder panicked on %d bytes with %+v: %v", len(data), c, r)
+		}
+	}()
 	var out bytes.Buffer
 	w, err := lzma.NewWriterConfig(&out, c)
 	if err != nil {
@@ -286,7 +295,6 @@ func TestWriterXZDecodes(t *testing.T) {
 func TestWriterChunkingIndependent(t *testing.T) {
 	data := writerCorpus(t)["mix"]
 	for _, p := range []int{1, 6} {
-		want := compress(t, cfg(p, false), data, 0)
 		for _, chunk := range []int{1, 7, 4096, 65537} {
 			if chunk == 1 && testing.Short() {
 				continue
@@ -297,7 +305,6 @@ func TestWriterChunkingIndependent(t *testing.T) {
 				t.Fatalf("preset %d chunk %d: output depends on chunking", p, chunk)
 			}
 		}
-		_ = want
 	}
 }
 
@@ -321,6 +328,27 @@ func TestWriterConfigErrors(t *testing.T) {
 	}
 }
 
+// TestWriterDictBomb asserts a REFUSAL, before any allocation, for a
+// dictionary size above the bound (as a caller forwarding an untrusted size
+// would pass it), under a small memory limit.
+func TestWriterDictBomb(t *testing.T) {
+	old := debug.SetMemoryLimit(256 << 20)
+	defer debug.SetMemoryLimit(old)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for _, d := range []uint32{lzma.MaxDictSize + 1, 1 << 31, 0xfffffffe, 0xffffffff} {
+		c := cfg(9, true)
+		c.DictSize = d
+		if _, err := lzma.NewWriterConfig(io.Discard, c); !errors.Is(err, lzma.ErrWriterConfig) {
+			t.Fatalf("dict %d: %v", d, err)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	if grown := after.TotalAlloc - before.TotalAlloc; grown > 1<<20 {
+		t.Fatalf("refusal allocated %d bytes", grown)
+	}
+}
+
 func TestWriterHeader(t *testing.T) {
 	z := compress(t, cfg(6, false), nil, 0)
 	if !bytes.HasPrefix(z, []byte{0x5d, 0x00, 0x00, 0x80, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}) {
@@ -338,6 +366,110 @@ func TestWriterClosed(t *testing.T) {
 	}
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+var errBoom = errors.New("boom")
+
+// failWriter accepts ok writes, then fails every one, counting the attempts.
+type failWriter struct {
+	ok, calls int
+}
+
+func (f *failWriter) Write(p []byte) (int, error) {
+	f.calls++
+	if f.calls > f.ok {
+		return 0, errBoom
+	}
+	return len(p), nil
+}
+
+func newFailing(t *testing.T, ok int) (*lzma.Writer, *failWriter) {
+	t.Helper()
+	f := &failWriter{ok: ok}
+	w, err := lzma.NewWriter(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w, f
+}
+
+// TestWriterHeaderWriteFails: a failing underlying writer on the header is
+// reported by Write, and stays reported (no further attempt) by Write and Close.
+func TestWriterHeaderWriteFails(t *testing.T) {
+	w, f := newFailing(t, 0)
+	if n, err := w.Write([]byte("abc")); n != 0 || !errors.Is(err, errBoom) {
+		t.Fatalf("Write = %d, %v", n, err)
+	}
+	if n, err := w.Write([]byte("abc")); n != 0 || !errors.Is(err, errBoom) {
+		t.Fatalf("second Write = %d, %v", n, err)
+	}
+	if err := w.Close(); !errors.Is(err, errBoom) {
+		t.Fatalf("Close = %v", err)
+	}
+	if f.calls != 1 {
+		t.Fatalf("%d writes attempted after the failure", f.calls)
+	}
+}
+
+// TestWriterOutputWriteFailsOnClose: the header goes through, the final
+// output does not.
+func TestWriterOutputWriteFailsOnClose(t *testing.T) {
+	w, f := newFailing(t, 1)
+	if _, err := w.Write([]byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); !errors.Is(err, errBoom) {
+		t.Fatalf("Close = %v", err)
+	}
+	if err := w.Close(); !errors.Is(err, errBoom) {
+		t.Fatalf("second Close = %v", err)
+	}
+	if f.calls != 2 {
+		t.Fatalf("%d writes attempted, want 2", f.calls)
+	}
+}
+
+// TestWriterOutputWriteFailsOnWrite: the encoder output of a large Write
+// fails to reach the underlying writer.
+func TestWriterOutputWriteFailsOnWrite(t *testing.T) {
+	w, _ := newFailing(t, 1)
+	data := writerCorpus(t)["random"]
+	if n, err := w.Write(data); n != 0 || !errors.Is(err, errBoom) {
+		t.Fatalf("Write = %d, %v", n, err)
+	}
+}
+
+// TestWriterCloseTwice: the second Close writes nothing.
+func TestWriterCloseTwice(t *testing.T) {
+	var b bytes.Buffer
+	w, _ := lzma.NewWriter(&b)
+	if _, err := w.Write([]byte("hello hello hello")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	n := b.Len()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("second Close panicked: %v", r)
+		}
+	}()
+	if err := w.Close(); err != nil || b.Len() != n {
+		t.Fatalf("second Close = %v, %d extra bytes", err, b.Len()-n)
+	}
+}
+
+func TestReaderConfigNegativeDictionary(t *testing.T) {
+	c := lzma.ReaderConfig{MaxDictionary: -1}
+	if err := c.Verify(); err == nil {
+		t.Fatal("Verify accepted a negative MaxDictionary")
+	}
+	// A valid stream, so that only the configuration can make it fail.
+	z := compress(t, cfg(6, false), []byte("hello"), 0)
+	if _, err := c.NewReader(bytes.NewReader(z)); err == nil {
+		t.Fatal("NewReader accepted a negative MaxDictionary")
 	}
 }
 
@@ -366,7 +498,6 @@ func TestWriterSmallDict(t *testing.T) {
 			t.Fatalf("dict=4096 differs from xz at %d", firstDiff(out.Bytes(), z))
 		}
 	}
-	_ = runtime.GOOS
 }
 
 func FuzzWriterRoundTrip(f *testing.F) {

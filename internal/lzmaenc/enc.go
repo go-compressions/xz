@@ -106,6 +106,19 @@ type optimal struct {
 	backs      [reps]uint32
 }
 
+// Early-out counters: shortcuts that never change the output (only the work
+// done) are counted so a test can assert they are taken.
+const (
+	hitHCChain  = iota // hc chain walk reached lenLimit
+	hitHC3Full         // hc3: first candidate already lenLimit long
+	hitHC4Full         // hc4: 2/3-byte candidate already lenLimit long
+	hitFastEnd         // fast parser: last byte of input
+	hitFastNice        // fast parser: main match >= niceLen
+	hitNormEnd         // normal parser: last byte of input
+	hitNormLit         // normal parser: nothing to match, plain literal
+	numHits
+)
+
 // Encoder is liblzma's lzma_lzma1_encoder together with its match finder.
 // It produces a raw LZMA1 stream (range coder bytes, no header); the stream
 // is terminated with an end-of-payload marker by Finish.
@@ -114,6 +127,7 @@ type Encoder struct {
 	rc rangeEncoder
 
 	fast bool
+	hits [numHits]uint64
 
 	state uint32
 	reps  [reps]uint32
@@ -164,9 +178,7 @@ func New(o Options) (*Encoder, error) {
 	if o.MF != MFHC3 && o.MF != MFHC4 && o.MF != MFBT4 {
 		return nil, ErrOptions
 	}
-	if o.DictSize < DictSizeMin || o.DictSize > DictSizeMax {
-		return nil, ErrDictSize
-	}
+	// DictSize is range-checked by newMatchFinder, which owns the window.
 	niceLen := max(hashBytes(o.MF), o.NiceLen)
 	mf, err := newMatchFinder(mfParams{
 		beforeSize:  opts,

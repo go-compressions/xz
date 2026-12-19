@@ -64,14 +64,12 @@ func rcBit1Price(prob uint16) uint32 {
 func rcBittreePrice(probs []uint16, bitLevels, symbol uint32) uint32 {
 	price := uint32(0)
 	symbol += 1 << bitLevels
-	for {
+	for symbol > 1 {
 		bit := symbol & 1
 		symbol >>= 1
 		price += rcBitPrice(probs[symbol], bit)
-		if symbol == 1 {
-			return price
-		}
 	}
+	return price
 }
 
 // rcBittreeReversePrice prices probs[off+1...]; off may be -1 relative to
@@ -79,16 +77,13 @@ func rcBittreePrice(probs []uint16, bitLevels, symbol uint32) uint32 {
 func rcBittreeReversePrice(probs []uint16, off int, bitLevels, symbol uint32) uint32 {
 	price := uint32(0)
 	modelIndex := uint32(1)
-	for {
+	for ; bitLevels > 0; bitLevels-- {
 		bit := symbol & 1
 		symbol >>= 1
 		price += rcBitPrice(probs[off+int(modelIndex)], bit)
 		modelIndex = modelIndex<<1 + bit
-		bitLevels--
-		if bitLevels == 0 {
-			return price
-		}
 	}
+	return price
 }
 
 func rcDirectPrice(bits uint32) uint32 { return bits << rcBitPriceShiftBits }
@@ -130,39 +125,29 @@ func (rc *rangeEncoder) bit(prob *uint16, bit uint32) {
 
 func (rc *rangeEncoder) bittree(probs []uint16, bitCount, symbol uint32) {
 	modelIndex := uint32(1)
-	for {
+	for bitCount > 0 {
 		bitCount--
 		bit := (symbol >> bitCount) & 1
 		rc.bit(&probs[modelIndex], bit)
 		modelIndex = modelIndex<<1 + bit
-		if bitCount == 0 {
-			return
-		}
 	}
 }
 
 func (rc *rangeEncoder) bittreeReverse(probs []uint16, off int, bitCount, symbol uint32) {
 	modelIndex := uint32(1)
-	for {
+	for ; bitCount > 0; bitCount-- {
 		bit := symbol & 1
 		symbol >>= 1
 		rc.bit(&probs[off+int(modelIndex)], bit)
 		modelIndex = modelIndex<<1 + bit
-		bitCount--
-		if bitCount == 0 {
-			return
-		}
 	}
 }
 
 func (rc *rangeEncoder) direct(value, bitCount uint32) {
-	for {
+	for bitCount > 0 {
 		bitCount--
 		rc.symbols[rc.count] = uint8(rcDirect0 + (value>>bitCount)&1)
 		rc.count++
-		if bitCount == 0 {
-			return
-		}
 	}
 }
 

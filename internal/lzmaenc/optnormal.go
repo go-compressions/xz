@@ -154,6 +154,7 @@ func (e *Encoder) helper1(position uint32) (lenEnd, backRes, lenRes uint32) {
 
 	bufAvail := min(mf.avail()+1, matchLenMax)
 	if bufAvail < 2 {
+		e.hits[hitNormEnd]++
 		return none, none, 1
 	}
 	buf := mf.buffer
@@ -188,6 +189,7 @@ func (e *Encoder) helper1(position uint32) (lenEnd, backRes, lenRes uint32) {
 	matchByte := buf[b-int(e.reps[0])-1]
 
 	if lenMain < 2 && currentByte != matchByte && repLens[repMaxIndex] < 2 {
+		e.hits[hitNormLit]++
 		return none, none, 1
 	}
 

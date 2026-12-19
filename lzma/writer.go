@@ -69,15 +69,11 @@ func NewWriter(w io.Writer) (*Writer, error) {
 
 // NewWriterConfig returns a Writer with the given configuration.
 func NewWriterConfig(w io.Writer, c WriterConfig) (*Writer, error) {
-	if c.Preset < 0 || c.Preset > 9 || c.LC < 0 || c.LP < 0 || c.PB < 0 ||
-		c.LC > 4 || c.LP > 4 || c.PB > 4 {
-		return nil, ErrWriterConfig
-	}
+	// Every bound is enforced by lzmaenc.New, which owns the options: a
+	// negative or out-of-range value converts to a huge uint32 or to zero
+	// Options, and New refuses both (lc, lp, pb, nice length, dictionary).
 	o, _ := lzmaenc.PresetOptions(uint32(c.Preset), c.Extreme)
 	if c.DictSize != 0 {
-		if c.DictSize < MinDictSize || c.DictSize > MaxDictSize {
-			return nil, ErrWriterConfig
-		}
 		o.DictSize = c.DictSize
 	}
 	o.LC, o.LP, o.PB = uint32(c.LC), uint32(c.LP), uint32(c.PB)

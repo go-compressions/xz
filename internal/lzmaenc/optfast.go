@@ -21,6 +21,7 @@ func (e *Encoder) optimumFast() (backRes, lenRes uint32) {
 	b := int(mf.readPos) - 1
 	bufAvail := min(mf.avail()+1, matchLenMax)
 	if bufAvail < 2 {
+		e.hits[hitFastEnd]++
 		return ^uint32(0), 1
 	}
 
@@ -42,6 +43,7 @@ func (e *Encoder) optimumFast() (backRes, lenRes uint32) {
 	}
 
 	if lenMain >= niceLen {
+		e.hits[hitFastNice]++
 		d := e.matches[matchesCount-1].dist + reps
 		mf.skip(lenMain - 1)
 		return d, lenMain

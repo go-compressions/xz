@@ -60,9 +60,13 @@ type matchFinder struct {
 	kind           int
 	isBT           bool
 
-	offset     uint32
-	readPos    uint32
-	readAhead  uint32
+	offset    uint32
+	readPos   uint32
+	readAhead uint32
+
+	// hits counts the performance early-outs taken (hitHC*): they leave the
+	// output unchanged, so a test can only see them through these counters.
+	hits       [numHits]uint64
 	readLimit  uint32
 	writePos   uint32
 	pending    uint32
@@ -280,9 +284,6 @@ func (mf *matchFinder) find(matches []match) (count, lenBest uint32) {
 
 // skip is mf_skip.
 func (mf *matchFinder) skip(amount uint32) {
-	if amount == 0 {
-		return
-	}
 	switch mf.kind {
 	case MFHC3:
 		mf.hc3Skip(amount)
@@ -347,6 +348,7 @@ func (mf *matchFinder) hcFindFunc(lenLimit, pos uint32, cur int, curMatch uint32
 				matches[n] = match{len: l, dist: delta - 1}
 				n++
 				if l == lenLimit {
+					mf.hits[hitHCChain]++
 					return n
 				}
 			}
@@ -379,6 +381,7 @@ func (mf *matchFinder) hc3Find(matches []match) uint32 {
 		matches[0] = match{len: lenBest, dist: delta2 - 1}
 		n = 1
 		if lenBest == lenLimit {
+			mf.hits[hitHC3Full]++
 			mf.hcSkipOne(curMatch)
 			return 1
 		}
@@ -436,6 +439,7 @@ func (mf *matchFinder) hc4Find(matches []match) uint32 {
 		lenBest = mf.memcmplen(cur-int(delta2), cur, lenBest, lenLimit)
 		matches[n-1].len = lenBest
 		if lenBest == lenLimit {
+			mf.hits[hitHC4Full]++
 			mf.hcSkipOne(curMatch)
 			return n
 		}
