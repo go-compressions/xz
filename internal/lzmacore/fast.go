@@ -10,6 +10,10 @@ const (
 	fastOut = matchMinLen + 8 + 8 + 256 - 1
 )
 
+// noFast turns the fast loop off. Only tests set it, to decode a stream with
+// the careful loop alone and compare.
+var noFast bool
+
 var updateLiteralTable = [numStates]uint8{0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 4, 5}
 
 // fast is the non-resumable fast mode of liblzma's lzma_decoder.c
@@ -23,6 +27,9 @@ var updateLiteralTable = [numStates]uint8{0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 4, 5}
 // progress is false when the margins do not hold and nothing was decoded;
 // otherwise at least one symbol was, and done tells decode to return.
 func (d *Decoder) fast(limit int) (progress, done bool, st status, err error) {
+	if noFast {
+		return
+	}
 	w := &d.win
 	rc := &d.rc
 	wpos := w.pos
@@ -32,18 +39,14 @@ func (d *Decoder) fast(limit int) (progress, done bool, st status, err error) {
 		return
 	}
 	wEnd := limit - fastOut
-	if wpos > wEnd {
-		return
-	}
 	if d.known {
 		if d.unpack < fastOut {
 			return
 		}
-		if rest := d.unpack - fastOut; rest < uint64(wEnd-wpos) {
+		if rest := d.unpack - fastOut; wEnd >= wpos && rest < uint64(wEnd-wpos) {
 			wEnd = wpos + int(rest)
 		}
 	}
-	progress = true
 	inEnd := len(in) - fastIn
 	buf := w.buf
 	rng, code := rc.rng, rc.code
@@ -54,6 +57,7 @@ func (d *Decoder) fast(limit int) (progress, done bool, st status, err error) {
 	synced := wpos
 
 	for wpos <= wEnd && ip <= inEnd {
+		progress = true
 		posState := (tbase + uint32(wpos)) & pbMask
 		p := &d.isMatch[(s<<numPosBitsMax+posState)%uint32(len(d.isMatch))]
 		v := uint32(*p)
