@@ -93,6 +93,13 @@ func (rc *rangeDec) init() {
 func (rc *rangeDec) finishedOK() bool { return rc.code == 0 }
 
 func (rc *rangeDec) direct(numBits uint) uint32 {
+	if useTreeAsm && numBits > 0 && numBits <= 32 && rc.pos+int(numBits) <= len(rc.in) {
+		res, bad := directAsm(rc, uint32(numBits))
+		if bad {
+			rc.fail(xerr.Corrupt("invalid range coder state"))
+		}
+		return res
+	}
 	var res uint32
 	for ; numBits > 0; numBits-- {
 		rc.rng >>= 1
@@ -155,11 +162,14 @@ func (rc *rangeDec) tree(probs []uint16, numBits uint) uint32 {
 // coder resumes here after its matched bits. Slicing probs to top lets the
 // loop test bound the index, so it carries no bounds check.
 func (rc *rangeDec) treeFrom(probs []uint16, m, top uint32) uint32 {
-	rng, code, in, pos := rc.rng, rc.code, rc.in, rc.pos
 	probs = probs[:top]
 	if m >= top {
 		return m
 	}
+	if useTreeAsm && top <= 0x100 && top&(top-1) == 0 && m != 0 && rc.pos+8 <= len(rc.in) {
+		return treeFromAsm(rc, &probs[0], m, top)
+	}
+	rng, code, in, pos := rc.rng, rc.code, rc.in, rc.pos
 	v := uint32(probs[m])
 	for {
 		bound := (rng >> numBitModelTotalBits) * v
@@ -202,6 +212,9 @@ func (rc *rangeDec) treeFrom(probs []uint16, m, top uint32) uint32 {
 
 // reverse is BitTreeReverseDecode.
 func (rc *rangeDec) reverse(probs []uint16, numBits uint) uint32 {
+	if useTreeAsm && numBits-1 < 8 && len(probs) >= 1<<numBits && rc.pos+int(numBits) <= len(rc.in) {
+		return reverseAsm(rc, &probs[0], uint32(numBits))
+	}
 	rng, code, in, pos := rc.rng, rc.code, rc.in, rc.pos
 	m := uint32(1)
 	var sym uint32

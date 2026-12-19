@@ -147,32 +147,29 @@ func (d *Decoder) fast(limit int) (progress, done bool, st status, err error) {
 				matchBit = (matchByte >> 7) & 1
 			}
 		}
-		if sym < 0x100 {
+		if sym < 0x100 && useTreeAsm {
+			rc.rng, rc.code, rc.pos = rng, code, ip
+			sym = treeFromAsm(rc, &probs[0], sym, 0x100)
+			rng, code, ip = rc.rng, rc.code, rc.pos
+		} else if sym < 0x100 {
 			m := sym
 			v := uint32(probs[m])
 			for {
 				bound := (rng >> numBitModelTotalBits) * v
-				bit := uint32((uint64(code)-uint64(bound))>>63) ^ 1
-				mask := 0 - bit
-				rng &= mask
-				bound ^= mask
-				bound -= mask
-				rng += bound
-				code += bound & mask
-				probs[m] = uint16(v - (v+(^mask&bitModelOffset))>>numMoveBits)
 				n := m << 1
-				m = n + bit
-				last := n >= 0x100
-				if !last {
-					v0, v1 := uint32(probs[n]), uint32(probs[n+1])
-					v = v0 ^ (v0^v1)&mask
+				v0, v1 := uint32(probs[n&0x1ff]), uint32(probs[(n+1)&0x1ff])
+				nv, np, nr, nc, nm := v0, v+(1<<numBitModelTotalBits-v)>>numMoveBits, bound, code, n
+				if code >= bound {
+					nv, np, nr, nc, nm = v1, v-v>>numMoveBits, rng-bound, code-bound, n+1
 				}
+				probs[m] = uint16(np)
+				v, rng, code, m = nv, nr, nc, nm
 				if rng < topValue {
 					rng <<= 8
 					code = code<<8 | uint32(in[ip])
 					ip++
 				}
-				if last {
+				if n >= 0x100 {
 					break
 				}
 			}

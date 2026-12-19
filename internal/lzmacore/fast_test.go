@@ -15,6 +15,15 @@ func decodeBoth(t testing.TB, stream []byte, bufSize int) ([]byte, error) {
 	slow, slowErr := decodeAlone(stream, 1<<24, bufSize)
 	noFast = false
 	fast, fastErr := decodeAlone(stream, 1<<24, bufSize)
+	// The same again with the assembly bit loops off.
+	asm := useTreeAsm
+	useTreeAsm = false
+	plain, plainErr := decodeAlone(stream, 1<<24, bufSize)
+	useTreeAsm = asm
+	if !bytes.Equal(plain, fast) || (plainErr == nil) != (fastErr == nil) ||
+		(plainErr != nil && plainErr.Error() != fastErr.Error()) {
+		t.Fatalf("assembly differs from Go: %d bytes %v against %d bytes %v", len(fast), fastErr, len(plain), plainErr)
+	}
 	if !bytes.Equal(slow, fast) {
 		t.Fatalf("output differs: careful %d bytes, fast %d bytes", len(slow), len(fast))
 	}
