@@ -155,7 +155,9 @@ func newMatchFinder(p mfParams) (*matchFinder, error) {
 	return mf, nil
 }
 
-const maxInt = int(^uint(0) >> 1)
+// maxInt is the largest int of the platform; a variable so that a test can
+// stand in for a 32-bit platform.
+var maxInt = int(^uint(0) >> 1)
 
 func (mf *matchFinder) avail() uint32 { return mf.writePos - mf.readPos }
 

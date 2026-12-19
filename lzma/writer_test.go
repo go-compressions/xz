@@ -2,6 +2,8 @@ package lzma_test
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"flag"
 	"fmt"
 	"io"
 	"math/rand"
@@ -9,6 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/go-compressions/xz/lzma"
@@ -56,15 +61,97 @@ func writerCorpus(t testing.TB) map[string][]byte {
 			if len(b) > 1<<20 {
 				b = b[:1<<20]
 			}
-			m["testbinary"] = b
+			m["live-testbinary"] = b
 		}
 	}
 	for _, f := range []string{"../README.md", "writer.go", "lzma.go"} {
 		if b, err := os.ReadFile(filepath.FromSlash(f)); err == nil {
-			m[f] = b
+			m["live-"+filepath.Base(f)] = b
 		}
 	}
 	return m
+}
+
+// goldenFile maps "<input>/<preset>" to the SHA-256 of what
+// `xz --format=lzma -T1 -<preset>` (liblzma 5.8.4) produced for the
+// deterministic inputs of writerCorpus (those not named live-*). It lets the
+// byte-identity check run where xz is not installed. Regenerate with
+// `go test ./lzma -run TestWriterMatchesXZ -update-golden` (needs xz).
+const goldenFile = "testdata/lzma-alone-golden.txt"
+
+var updateGolden = flag.Bool("update-golden", false, "rewrite "+goldenFile+" from the xz command")
+
+func goldenKeys() []string {
+	var keys []string
+	for name := range writerCorpus(nil) {
+		if strings.HasPrefix(name, "live-") {
+			continue
+		}
+		for p := 0; p <= 9; p++ {
+			keys = append(keys, fmt.Sprintf("%s/-%d", name, p))
+		}
+		for _, p := range []int{0, 3, 6, 9} {
+			keys = append(keys, fmt.Sprintf("%s/-%de", name, p))
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func parseArg(k string) (name string, preset int, ext bool) {
+	i := strings.LastIndex(k, "/-")
+	name, arg := k[:i], k[i+2:]
+	if strings.HasSuffix(arg, "e") {
+		ext, arg = true, arg[:len(arg)-1]
+	}
+	preset, _ = strconv.Atoi(arg)
+	return
+}
+
+func TestWriterGolden(t *testing.T) {
+	corpus := writerCorpus(t)
+	if *updateGolden {
+		xz := xzPath(t)
+		var b strings.Builder
+		for _, k := range goldenKeys() {
+			name, p, ext := parseArg(k)
+			arg := fmt.Sprintf("-%d", p)
+			if ext {
+				arg += "e"
+			}
+			sum := sha256.Sum256(xzCompress(t, xz, []string{arg}, corpus[name]))
+			fmt.Fprintf(&b, "%s %x\n", k, sum)
+		}
+		if err := os.WriteFile(filepath.FromSlash(goldenFile), []byte(b.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	raw, err := os.ReadFile(filepath.FromSlash(goldenFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		f := strings.Fields(line)
+		want[f[0]] = f[1]
+	}
+	keys := goldenKeys()
+	if len(want) != len(keys) {
+		t.Fatalf("golden has %d entries, corpus needs %d", len(want), len(keys))
+	}
+	for _, k := range keys {
+		name, p, ext := parseArg(k)
+		if testing.Short() && (len(corpus[name]) > 100000 && p%3 != 0) {
+			continue
+		}
+		t.Run(k, func(t *testing.T) {
+			sum := sha256.Sum256(compress(t, cfg(p, ext), corpus[name], 0))
+			if got := fmt.Sprintf("%x", sum); got != want[k] {
+				t.Fatalf("output differs from xz: sha256 %s, want %s", got, want[k])
+			}
+		})
+	}
 }
 
 func compress(t testing.TB, c lzma.WriterConfig, data []byte, chunk int) []byte {
