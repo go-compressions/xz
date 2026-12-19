@@ -295,6 +295,13 @@ func (d *Decoder) decode(limit int) (status, error) {
 			}
 		}
 
+		if progress, done, st, err := d.fast(limit); progress {
+			if done {
+				return st, err
+			}
+			continue
+		}
+
 		posState := w.total & d.pbMask
 		if rc.bit(&d.isMatch[d.state<<numPosBitsMax+posState]) == 0 {
 			if d.known && d.unpack == 0 {
@@ -313,82 +320,101 @@ func (d *Decoder) decode(limit int) (status, error) {
 			continue
 		}
 
-		var length uint32
-		if rc.bit(&d.isRep[d.state]) != 0 {
-			if d.known && d.unpack == 0 {
-				return d.fail(xerr.Corrupt("match after declared end"))
-			}
-			if w.empty() {
-				return d.fail(xerr.Corrupt("repeat match in empty window"))
-			}
-			if rc.bit(&d.isRepG0[d.state]) == 0 {
-				if rc.bit(&d.isRep0Long[d.state<<numPosBitsMax+posState]) == 0 {
-					d.state = updateShortRep(d.state)
-					b := w.at(int(d.rep0) + 1)
-					d.unpack--
-					if w.pos < limit {
-						w.buf[w.pos] = b
-						w.pos++
-						w.total++
-					} else {
-						d.pend, d.pendLit, d.litByte = 1, true, b
-					}
-					continue
-				}
-			} else {
-				var dist uint32
-				if rc.bit(&d.isRepG1[d.state]) == 0 {
-					dist = d.rep1
-				} else {
-					if rc.bit(&d.isRepG2[d.state]) == 0 {
-						dist = d.rep2
-					} else {
-						dist = d.rep3
-						d.rep3 = d.rep2
-					}
-					d.rep2 = d.rep1
-				}
-				d.rep1 = d.rep0
-				d.rep0 = dist
-			}
-			length = d.repLenDec.decode(rc, posState)
-			d.state = updateRep(d.state)
-		} else {
-			d.rep3, d.rep2, d.rep1 = d.rep2, d.rep1, d.rep0
-			length = d.lenDec.decode(rc, posState)
-			d.state = updateMatch(d.state)
-			d.rep0 = d.decodeDistance(length)
-			if d.rep0 == markerDistance {
-				if rc.err != nil || !rc.finishedOK() {
-					return d.fail(cmp.Or(rc.err, xerr.Corrupt("end marker with trailing range coder state")))
-				}
-				if d.noMarker || (d.known && d.unpack != 0) {
-					return d.fail(xerr.Corrupt("end marker before declared size"))
-				}
-				d.finished = true
-				return stDone, nil
-			}
-			if d.known && d.unpack == 0 {
-				return d.fail(xerr.Corrupt("match after declared end"))
-			}
-			if uint64(d.rep0) >= w.size || (!w.full && uint64(d.rep0) >= uint64(w.pos)) {
-				return d.fail(xerr.Corrupt("match distance beyond the dictionary"))
-			}
+		if done, st, err := d.matchSym(posState, limit); done {
+			return st, err
 		}
-		length += matchMinLen
-		if d.known && d.unpack < uint64(length) {
-			return d.fail(xerr.Corrupt("match exceeds declared size"))
-		}
-		d.unpack -= uint64(length)
-		n := int(length)
-		if room := limit - w.pos; n > room {
-			n = room
-		}
-		if n > 0 {
-			w.copyMatch(int(d.rep0)+1, n)
-		}
-		d.pend, d.pendLit = int(length)-n, false
 	}
+}
+
+// matchSym decodes the rest of a symbol whose isMatch bit was 1: a match, a
+// repeat or a short repeat, with every check of the reference. done reports
+// that decode must return st and err; otherwise the symbol is complete.
+func (d *Decoder) matchSym(posState uint32, limit int) (done bool, st status, err error) {
+	w := &d.win
+	rc := &d.rc
+	var length uint32
+	if rc.bit(&d.isRep[d.state]) != 0 {
+		if d.known && d.unpack == 0 {
+			st, err = d.fail(xerr.Corrupt("match after declared end"))
+			return true, st, err
+		}
+		if w.empty() {
+			st, err = d.fail(xerr.Corrupt("repeat match in empty window"))
+			return true, st, err
+		}
+		if rc.bit(&d.isRepG0[d.state]) == 0 {
+			if rc.bit(&d.isRep0Long[d.state<<numPosBitsMax+posState]) == 0 {
+				d.state = updateShortRep(d.state)
+				b := w.at(int(d.rep0) + 1)
+				d.unpack--
+				if w.pos < limit {
+					w.buf[w.pos] = b
+					w.pos++
+					w.total++
+				} else {
+					d.pend, d.pendLit, d.litByte = 1, true, b
+				}
+				return false, 0, nil
+			}
+		} else {
+			var dist uint32
+			if rc.bit(&d.isRepG1[d.state]) == 0 {
+				dist = d.rep1
+			} else {
+				if rc.bit(&d.isRepG2[d.state]) == 0 {
+					dist = d.rep2
+				} else {
+					dist = d.rep3
+					d.rep3 = d.rep2
+				}
+				d.rep2 = d.rep1
+			}
+			d.rep1 = d.rep0
+			d.rep0 = dist
+		}
+		length = d.repLenDec.decode(rc, posState)
+		d.state = updateRep(d.state)
+	} else {
+		d.rep3, d.rep2, d.rep1 = d.rep2, d.rep1, d.rep0
+		length = d.lenDec.decode(rc, posState)
+		d.state = updateMatch(d.state)
+		d.rep0 = d.decodeDistance(length)
+		if d.rep0 == markerDistance {
+			if rc.err != nil || !rc.finishedOK() {
+				st, err = d.fail(cmp.Or(rc.err, xerr.Corrupt("end marker with trailing range coder state")))
+				return true, st, err
+			}
+			if d.noMarker || (d.known && d.unpack != 0) {
+				st, err = d.fail(xerr.Corrupt("end marker before declared size"))
+				return true, st, err
+			}
+			d.finished = true
+			return true, stDone, nil
+		}
+		if d.known && d.unpack == 0 {
+			st, err = d.fail(xerr.Corrupt("match after declared end"))
+			return true, st, err
+		}
+		if uint64(d.rep0) >= w.size || (!w.full && uint64(d.rep0) >= uint64(w.pos)) {
+			st, err = d.fail(xerr.Corrupt("match distance beyond the dictionary"))
+			return true, st, err
+		}
+	}
+	length += matchMinLen
+	if d.known && d.unpack < uint64(length) {
+		st, err = d.fail(xerr.Corrupt("match exceeds declared size"))
+		return true, st, err
+	}
+	d.unpack -= uint64(length)
+	n := int(length)
+	if room := limit - w.pos; n > room {
+		n = room
+	}
+	if n > 0 {
+		w.copyMatch(int(d.rep0)+1, n)
+	}
+	d.pend, d.pendLit = int(length)-n, false
+	return false, 0, nil
 }
 
 // makeRoom is called after decode reported stRoom with the window position at
