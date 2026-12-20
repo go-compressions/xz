@@ -2,6 +2,18 @@
 
 Versions are `vMAJOR.MINOR.PATCH`; below v1 a breaking change bumps the MINOR.
 
+## Unreleased (planned v0.4.3)
+
+### Changed
+
+- The LZMA1 encoder's match finder is 7 to 9% faster at presets 6 and 9 (preset
+  6, 17 MB executable, one core: 7491 ms to 6804 ms; `xz` takes 5917 ms) and
+  unchanged at preset 0: the tree walk keeps the two bytes it compares in
+  registers, the skip walk is its own function, and the hash slot of the next
+  position is read while the current one is walked, so its cache miss overlaps
+  it. The output is byte-identical to the previous encoder's. No API change.
+  Refs #11.
+
 ## v0.4.2
 
 ### Changed
