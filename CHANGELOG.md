@@ -2,6 +2,18 @@
 
 Versions are `vMAJOR.MINOR.PATCH`; below v1 a breaking change bumps the MINOR.
 
+## v0.4.2
+
+### Changed
+
+- LZMA and LZMA2 decoding is about 20% faster on amd64 (262 ms to 210 ms for a
+  17 MB executable compressed by `xz -6`, one core; `xz -dc` takes 142 ms). A
+  fast decode loop keeps the range coder state in locals while enough input
+  and output room remain, and amd64 assembly decodes bit trees, reverse bit
+  trees and direct bits with conditional moves. Output and error text are
+  unchanged (differential tests and fuzzing against the careful loop); other
+  architectures run the Go code. No API change. Refs #11.
+
 ## Unreleased
 
 ### Added

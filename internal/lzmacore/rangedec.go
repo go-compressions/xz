@@ -92,7 +92,13 @@ func (rc *rangeDec) init() {
 
 func (rc *rangeDec) finishedOK() bool { return rc.code == 0 }
 
-func (rc *rangeDec) direct(numBits uint) uint32 {
+// asmHook, when set (tests only), is told which assembly routine a call took,
+// so a test can tell the assembly path from the Go one, which gives the same
+// answer.
+var asmHook func(name string)
+
+// directGo is the portable body of direct (see tree_amd64.go, tree_other.go).
+func (rc *rangeDec) directGo(numBits uint) uint32 {
 	var res uint32
 	for ; numBits > 0; numBits-- {
 		rc.rng >>= 1
@@ -154,12 +160,12 @@ func (rc *rangeDec) tree(probs []uint16, numBits uint) uint32 {
 // treeFrom continues a bit tree from node m until m reaches top; the literal
 // coder resumes here after its matched bits. Slicing probs to top lets the
 // loop test bound the index, so it carries no bounds check.
-func (rc *rangeDec) treeFrom(probs []uint16, m, top uint32) uint32 {
-	rng, code, in, pos := rc.rng, rc.code, rc.in, rc.pos
+func (rc *rangeDec) treeFromGo(probs []uint16, m, top uint32) uint32 {
 	probs = probs[:top]
 	if m >= top {
 		return m
 	}
+	rng, code, in, pos := rc.rng, rc.code, rc.in, rc.pos
 	v := uint32(probs[m])
 	for {
 		bound := (rng >> numBitModelTotalBits) * v
@@ -200,8 +206,8 @@ func (rc *rangeDec) treeFrom(probs []uint16, m, top uint32) uint32 {
 	return m
 }
 
-// reverse is BitTreeReverseDecode.
-func (rc *rangeDec) reverse(probs []uint16, numBits uint) uint32 {
+// reverseGo is BitTreeReverseDecode.
+func (rc *rangeDec) reverseGo(probs []uint16, numBits uint) uint32 {
 	rng, code, in, pos := rc.rng, rc.code, rc.in, rc.pos
 	m := uint32(1)
 	var sym uint32
