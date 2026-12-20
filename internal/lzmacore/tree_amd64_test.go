@@ -1,6 +1,7 @@
 package lzmacore
 
 import (
+	"fmt"
 	"math/rand"
 	"testing"
 )
@@ -55,7 +56,7 @@ func sameState(t *testing.T, what string, a, b *rangeDec) {
 	if a.rng != b.rng || a.code != b.code || a.pos != b.pos {
 		t.Fatalf("%s: asm rng/code/pos %#x/%#x/%d, Go %#x/%#x/%d", what, a.rng, a.code, a.pos, b.rng, b.code, b.pos)
 	}
-	if (a.err == nil) != (b.err == nil) {
+	if fmt.Sprint(a.err) != fmt.Sprint(b.err) {
 		t.Fatalf("%s: asm err %v, Go err %v", what, a.err, b.err)
 	}
 }

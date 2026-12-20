@@ -115,9 +115,43 @@ func TestOverrunMessages(t *testing.T) {
 		for _, off := range []bool{false, true} {
 			noFast = off
 			s := build(3, 0, 2, 4096, c.size, c.f)
-			_, err := decodeAlone(s, 1<<20, 4096)
+			out, err := decodeAlone(s, 1<<20, 4096)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("%s (noFast=%v): got %v, want %q", c.name, off, err, c.want)
+			}
+			// A refused stream never yields more than it declared.
+			if c.size != unknownSize && uint64(len(out)) > c.size {
+				t.Errorf("%s (noFast=%v): %d bytes out, declared %d", c.name, off, len(out), c.size)
+			}
+		}
+	}
+}
+
+// After the end marker the decoder stops: the bytes that follow are not
+// decoded, however many there are (the cases reach the fast loop's 24-byte
+// input margin, so the loop is still running when the marker is met).
+func TestEndMarkerThenTrailing(t *testing.T) {
+	defer func() { noFast = false }()
+	r := rand.New(rand.NewSource(11))
+	for _, trailing := range []int{0, 1, 24, 25, 64, 1000} {
+		for _, n := range []int{50, 500, 3000} {
+			e := newSymEnc(3, 0, 2)
+			for i := 0; i < n; i++ {
+				e.lit(byte(r.Intn(256)))
+			}
+			want := bytes.Clone(e.hist)
+			e.marker()
+			body := e.finish()
+			for i := 0; i < trailing; i++ {
+				body = append(body, byte(r.Intn(256)))
+			}
+			s := aloneStream(3, 0, 2, 4096, unknownSize, body)
+			for _, off := range []bool{false, true} {
+				noFast = off
+				out, err := decodeAlone(s, 1<<20, 4096)
+				if err != nil || !bytes.Equal(out, want) {
+					t.Fatalf("n=%d trailing=%d noFast=%v: %d bytes out (want %d), err %v", n, trailing, off, len(out), len(want), err)
+				}
 			}
 		}
 	}
