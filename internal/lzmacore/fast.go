@@ -14,6 +14,11 @@ const (
 // the careful loop alone and compare.
 var noFast bool
 
+// fastHook, when set (tests only), is called each time the fast loop passes
+// its entry guards and starts, so a test can tell a decode that ran it from
+// one that did not.
+var fastHook func()
+
 var updateLiteralTable = [numStates]uint8{0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 4, 5}
 
 // fast is the non-resumable fast mode of liblzma's lzma_decoder.c
@@ -37,6 +42,9 @@ func (d *Decoder) fast(limit int) (progress, done bool, st status, err error) {
 	in := rc.in
 	if wpos == 0 || ip > len(in)-fastIn {
 		return
+	}
+	if fastHook != nil {
+		fastHook()
 	}
 	wEnd := limit - fastOut
 	if d.known {

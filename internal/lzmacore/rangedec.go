@@ -92,8 +92,16 @@ func (rc *rangeDec) init() {
 
 func (rc *rangeDec) finishedOK() bool { return rc.code == 0 }
 
+// asmHook, when set (tests only), is told which assembly routine a call took,
+// so a test can tell the assembly path from the Go one, which gives the same
+// answer.
+var asmHook func(name string)
+
 func (rc *rangeDec) direct(numBits uint) uint32 {
 	if useTreeAsm && numBits > 0 && numBits <= 32 && rc.pos+int(numBits) <= len(rc.in) {
+		if asmHook != nil {
+			asmHook("direct")
+		}
 		res, bad := directAsm(rc, uint32(numBits))
 		if bad {
 			rc.fail(xerr.Corrupt("invalid range coder state"))
@@ -167,6 +175,9 @@ func (rc *rangeDec) treeFrom(probs []uint16, m, top uint32) uint32 {
 		return m
 	}
 	if useTreeAsm && top <= 0x100 && top&(top-1) == 0 && m != 0 && rc.pos+8 <= len(rc.in) {
+		if asmHook != nil {
+			asmHook("tree")
+		}
 		return treeFromAsm(rc, &probs[0], m, top)
 	}
 	rng, code, in, pos := rc.rng, rc.code, rc.in, rc.pos
@@ -213,6 +224,9 @@ func (rc *rangeDec) treeFrom(probs []uint16, m, top uint32) uint32 {
 // reverse is BitTreeReverseDecode.
 func (rc *rangeDec) reverse(probs []uint16, numBits uint) uint32 {
 	if useTreeAsm && numBits-1 < 8 && len(probs) >= 1<<numBits && rc.pos+int(numBits) <= len(rc.in) {
+		if asmHook != nil {
+			asmHook("reverse")
+		}
 		return reverseAsm(rc, &probs[0], uint32(numBits))
 	}
 	rng, code, in, pos := rc.rng, rc.code, rc.in, rc.pos

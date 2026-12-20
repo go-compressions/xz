@@ -94,6 +94,11 @@ func TestOverrunMessages(t *testing.T) {
 		want string
 	}{
 		{"literal short", 100, func(e *symEnc) { noise(e, 101) }, "literal after declared end"},
+		// Far more input than the declared size needs: the fast loop is
+		// entered with less than fastOut bytes left to produce and must not
+		// run past them.
+		{"literal far", 100, func(e *symEnc) { noise(e, 500) }, "literal after declared end"},
+		{"literal far 2", 200, func(e *symEnc) { noise(e, 600) }, "literal after declared end"},
 		{"literal long", 1000, func(e *symEnc) { noise(e, 1001) }, "literal after declared end"},
 		{"match at end", 100, func(e *symEnc) { noise(e, 100); e.match(1, 2) }, "match after declared end"},
 		{"rep at end", 100, func(e *symEnc) { noise(e, 100); e.rep(0, 2) }, "match after declared end"},
@@ -115,6 +120,34 @@ func TestOverrunMessages(t *testing.T) {
 				t.Errorf("%s (noFast=%v): got %v, want %q", c.name, off, err, c.want)
 			}
 		}
+	}
+}
+
+// noFast really keeps the fast loop out, and the loop really runs on a long
+// stream and stays out of one too short for its input margin.
+func TestFastLoopEngagement(t *testing.T) {
+	defer func() { noFast = false; fastHook = nil }()
+	runs := 0
+	fastHook = func() { runs++ }
+	long := fastSeedStreams()[0]
+	noFast = true
+	if _, err := decodeAlone(long, 1<<24, 4096); err != nil || runs != 0 {
+		t.Fatalf("noFast: %d fast runs, err %v", runs, err)
+	}
+	noFast = false
+	if _, err := decodeAlone(long, 1<<24, 4096); err != nil || runs == 0 {
+		t.Fatalf("fast loop never ran on a long stream (err %v)", err)
+	}
+	// Fewer input bytes than the margin: the careful loop does everything.
+	r := rand.New(rand.NewSource(5))
+	short := build(3, 0, 2, 4096, 10, func(e *symEnc) {
+		for i := 0; i < 10; i++ {
+			e.lit(byte(r.Intn(256)))
+		}
+	})
+	runs = 0
+	if _, err := decodeAlone(short, 1<<20, 4096); err != nil || runs != 0 {
+		t.Fatalf("short stream: %d fast runs, err %v", runs, err)
 	}
 }
 
