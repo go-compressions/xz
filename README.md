@@ -344,7 +344,20 @@ Against v0.2.0 (`BenchmarkDecodeCorpus`, `abbench`, GOMAXPROCS=1, 8 rounds) that
 is 22.7% less time per decode (p=0.000). The measurement before it, on
 2026-11-01, was 87.5 MB/s, 1.17 × `ulikunitz/xz` and 0.53 × `xz -dc`.
 
-At 0.76 of the C reference it is still slower than the domain's reference tool,
+The next change adds a decode loop that keeps range, code and the input and
+output positions in locals while enough input and room remain (liblzma's
+`rc_is_fast_allowed`), and, on amd64, assembly bit trees, reverse trees and
+direct bits that pick each bit with conditional moves: Go compiles the
+data-dependent branch of a bit to a real branch, which mispredicts on literal
+bits. On amd64 (Ryzen 9 7950X, one core, Go 1.27.5, 2026-12-20, 1-minute load about
+5, a 17 MB Go executable compressed by `xz -6`, process wall time, median of 9
+interleaved rounds, A/A gap −0.5%) a decode went from 262 ms to 210 ms (−20%);
+`xz` 5.8.3 decodes the same data in 142 ms, so this library is at 0.68 of it.
+The loop is checked against the careful one by a differential test and a fuzz
+target, and the assembly against the Go loops on random states; other
+architectures run the Go code.
+
+At 0.68 of the C reference it is still slower than the domain's reference tool,
 which under the fleet's performance rule is an **open performance defect**. The
 remaining profile points at the single-bit decodes of the main loop, match
 copies into the window and CRC64; an arm64 range-decoder kernel, generated with
@@ -355,7 +368,7 @@ go-asmgen and checked against this pure-Go decoder, is the next step.
 ```text
 .                      package xz: container, checks, filter chain
 lzma/                  package lzma: .lzma (reader and writer) and raw LZMA2
-internal/lzmacore/     LZMA decoder (port of LzmaSpec.cpp), lazy window, LZMA2 chunks
+internal/lzmacore/     LZMA decoder (port of LzmaSpec.cpp), fast loop, amd64 bit-tree kernels, lazy window, LZMA2 chunks
 internal/lzmaenc/      LZMA1 encoder (port of liblzma): range coder, hc3/hc4/bt4, fast and normal parsers
 internal/filter/       Delta and BCJ filters
 internal/xerr/         shared error values
