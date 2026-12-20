@@ -193,7 +193,7 @@ rskip:
 //
 // AX rng, BX code, DX bits left, DI in, R8 pos, R12 result, R13 bad,
 // R14 bit mask, R15 scratch.
-TEXT ·directAsm(SB), NOSPLIT, $0-17
+TEXT ·directAsm(SB), NOSPLIT, $0-21
 	MOVQ rc+0(FP), R14
 	MOVL numBits+8(FP), DX
 	MOVL rangeDec_rng(R14), AX
