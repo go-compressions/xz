@@ -64,7 +64,9 @@ func (d *Decoder) fast(limit int) (progress, done bool, st status, err error) {
 	s := d.state
 	synced := wpos
 
-	for wpos <= wEnd && ip <= inEnd {
+	// rc.err is set only by the match code; testing it here, rather than in a
+	// block of its own after that code, stops the loop on a refused stream.
+	for wpos <= wEnd && ip <= inEnd && rc.err == nil {
 		progress = true
 		posState := (tbase + uint32(wpos)) & pbMask
 		p := &d.isMatch[(s<<numPosBitsMax+posState)%uint32(len(d.isMatch))]
@@ -96,9 +98,6 @@ func (d *Decoder) fast(limit int) (progress, done bool, st status, err error) {
 			buf = w.buf
 			synced = wpos
 			tbase = w.total - uint32(wpos)
-			if rc.err != nil {
-				break
-			}
 			continue
 		}
 		*p = uint16(v + (1<<numBitModelTotalBits-v)>>numMoveBits)
@@ -155,11 +154,14 @@ func (d *Decoder) fast(limit int) (progress, done bool, st status, err error) {
 				matchBit = (matchByte >> 7) & 1
 			}
 		}
-		if sym < 0x100 && useTreeAsm {
+		if sym < 0x100 {
+			// Assembly where there is some; otherwise sym comes back unchanged
+			// and the Go loop below runs.
 			rc.rng, rc.code, rc.pos = rng, code, ip
-			sym = treeFromAsm(rc, &probs[0], sym, 0x100)
+			sym = fastTree(rc, probs, sym)
 			rng, code, ip = rc.rng, rc.code, rc.pos
-		} else if sym < 0x100 {
+		}
+		if sym < 0x100 {
 			m := sym
 			v := uint32(probs[m])
 			for {

@@ -97,17 +97,8 @@ func (rc *rangeDec) finishedOK() bool { return rc.code == 0 }
 // answer.
 var asmHook func(name string)
 
-func (rc *rangeDec) direct(numBits uint) uint32 {
-	if useTreeAsm && numBits > 0 && numBits <= 32 && rc.pos+int(numBits) <= len(rc.in) {
-		if asmHook != nil {
-			asmHook("direct")
-		}
-		res, bad := directAsm(rc, uint32(numBits))
-		if bad {
-			rc.fail(xerr.Corrupt("invalid range coder state"))
-		}
-		return res
-	}
+// directGo is the portable body of direct (see tree_amd64.go, tree_other.go).
+func (rc *rangeDec) directGo(numBits uint) uint32 {
 	var res uint32
 	for ; numBits > 0; numBits-- {
 		rc.rng >>= 1
@@ -169,16 +160,10 @@ func (rc *rangeDec) tree(probs []uint16, numBits uint) uint32 {
 // treeFrom continues a bit tree from node m until m reaches top; the literal
 // coder resumes here after its matched bits. Slicing probs to top lets the
 // loop test bound the index, so it carries no bounds check.
-func (rc *rangeDec) treeFrom(probs []uint16, m, top uint32) uint32 {
+func (rc *rangeDec) treeFromGo(probs []uint16, m, top uint32) uint32 {
 	probs = probs[:top]
 	if m >= top {
 		return m
-	}
-	if useTreeAsm && top <= 0x100 && top&(top-1) == 0 && m != 0 && rc.pos+8 <= len(rc.in) {
-		if asmHook != nil {
-			asmHook("tree")
-		}
-		return treeFromAsm(rc, &probs[0], m, top)
 	}
 	rng, code, in, pos := rc.rng, rc.code, rc.in, rc.pos
 	v := uint32(probs[m])
@@ -221,14 +206,8 @@ func (rc *rangeDec) treeFrom(probs []uint16, m, top uint32) uint32 {
 	return m
 }
 
-// reverse is BitTreeReverseDecode.
-func (rc *rangeDec) reverse(probs []uint16, numBits uint) uint32 {
-	if useTreeAsm && numBits-1 < 8 && len(probs) >= 1<<numBits && rc.pos+int(numBits) <= len(rc.in) {
-		if asmHook != nil {
-			asmHook("reverse")
-		}
-		return reverseAsm(rc, &probs[0], uint32(numBits))
-	}
+// reverseGo is BitTreeReverseDecode.
+func (rc *rangeDec) reverseGo(probs []uint16, numBits uint) uint32 {
 	rng, code, in, pos := rc.rng, rc.code, rc.in, rc.pos
 	m := uint32(1)
 	var sym uint32

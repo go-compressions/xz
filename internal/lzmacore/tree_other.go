@@ -2,17 +2,18 @@
 
 package lzmacore
 
-// useTreeAsm is never true here; it is a variable so tests can set it.
+// useTreeAsm is never true here; it is a variable so shared tests compile.
 var useTreeAsm = false
 
-func treeFromAsm(rc *rangeDec, probs *uint16, m, top uint32) uint32 {
-	panic("lzmacore: no assembly on this architecture")
+func (rc *rangeDec) direct(numBits uint) uint32 { return rc.directGo(numBits) }
+
+func (rc *rangeDec) treeFrom(probs []uint16, m, top uint32) uint32 {
+	return rc.treeFromGo(probs, m, top)
 }
 
-func reverseAsm(rc *rangeDec, probs *uint16, numBits uint32) uint32 {
-	panic("lzmacore: no assembly on this architecture")
+func (rc *rangeDec) reverse(probs []uint16, numBits uint) uint32 {
+	return rc.reverseGo(probs, numBits)
 }
 
-func directAsm(rc *rangeDec, numBits uint32) (uint32, bool) {
-	panic("lzmacore: no assembly on this architecture")
-}
+// fastTree has no assembly to call: the caller's Go loop does the work.
+func fastTree(rc *rangeDec, probs []uint16, sym uint32) uint32 { return sym }
