@@ -59,6 +59,7 @@ type matchFinder struct {
 	depth          uint32
 	kind           int
 	isBT           bool
+	sink           uint32 // see touch
 
 	offset    uint32
 	readPos   uint32
@@ -210,21 +211,7 @@ func (mf *matchFinder) fill(in []byte, finish bool) int {
 // buf[a+i] != buf[b+i] (limit if none). Reads up to memcmpExtra bytes beyond
 // limit, which the buffer guarantees.
 func (mf *matchFinder) memcmplen(a, b int, start, limit uint32) uint32 {
-	buf := mf.buffer
-	l := int(start)
-	lim := int(limit)
-	for l < lim {
-		x := binary.LittleEndian.Uint64(buf[a+l:]) ^ binary.LittleEndian.Uint64(buf[b+l:])
-		if x != 0 {
-			l += bits.TrailingZeros64(x) >> 3
-			break
-		}
-		l += 8
-	}
-	if l > lim {
-		l = lim
-	}
-	return uint32(l)
+	return cmpLen(mf.buffer, a, b, start, limit)
 }
 
 func (mf *matchFinder) normalize() {
@@ -318,6 +305,15 @@ func (mf *matchFinder) hashes3(cur int) (h2, h uint32) {
 	b := mf.buffer[cur : cur+3]
 	temp := hashTable[b[0]] ^ uint32(b[1])
 	return temp & hash2Mask, (temp ^ uint32(b[2])<<8) & mf.hashMask
+}
+
+// touch loads the big hash slot of the next position, so that its cache miss
+// overlaps the tree walk of the current one instead of following it. The
+// value is only folded into sink, which nothing reads: Go has no prefetch
+// instruction, and a load whose result is dropped is removed.
+func (mf *matchFinder) touch(next int) {
+	_, _, h := mf.hashes4(next)
+	mf.sink += mf.hash[fix4HashSize+h]
 }
 
 func (mf *matchFinder) hashes4(cur int) (h2, h3, h uint32) {
@@ -428,6 +424,7 @@ func (mf *matchFinder) hc4Find(matches []match) uint32 {
 	mf.hash[h2] = pos
 	mf.hash[fix3HashSize+h3] = pos
 	mf.hash[fix4HashSize+h] = pos
+	mf.touch(cur + 1)
 
 	lenBest := uint32(1)
 	n := uint32(0)
@@ -476,9 +473,30 @@ func (mf *matchFinder) hc4Skip(amount uint32) {
 	}
 }
 
-// btFindFunc is bt_find_func. skipOnly makes it bt_skip_func (no matches).
+// cmpLen is memcmplen over a local slice: the first index in [start, limit] at
+// which buf[a+i] != buf[b+i] (limit if none). It is small enough to inline,
+// and takes the buffer as an argument so the caller keeps it in a register.
+func cmpLen(buf []byte, a, b int, start, limit uint32) uint32 {
+	l := int(start)
+	lim := int(limit)
+	for l < lim {
+		x := binary.LittleEndian.Uint64(buf[a+l:]) ^ binary.LittleEndian.Uint64(buf[b+l:])
+		if x != 0 {
+			l += bits.TrailingZeros64(x) >> 3
+			break
+		}
+		l += 8
+	}
+	if l > lim {
+		l = lim
+	}
+	return uint32(l)
+}
+
+// btFindFunc is bt_find_func: walk the binary tree of the current position,
+// recording every match longer than lenBest.
 func (mf *matchFinder) btFindFunc(lenLimit, pos uint32, cur int, curMatch uint32,
-	matches []match, n uint32, lenBest uint32, skipOnly bool) uint32 {
+	matches []match, n uint32, lenBest uint32) uint32 {
 	son := mf.son
 	cyclicPos := mf.cyclicPos
 	cyclicSize := mf.cyclicSize
@@ -504,15 +522,10 @@ func (mf *matchFinder) btFindFunc(lenLimit, pos uint32, cur int, curMatch uint32
 		pb := cur - int(delta)
 		l := min(len0, len1)
 
-		if buf[pb+int(l)] == buf[cur+int(l)] {
-			l = mf.memcmplen(pb, cur, l+1, lenLimit)
-			if skipOnly {
-				if l == lenLimit {
-					son[ptr1] = son[pair]
-					son[ptr0] = son[pair+1]
-					return n
-				}
-			} else if lenBest < l {
+		pv, cv := buf[pb+int(l)], buf[cur+int(l)]
+		if pv == cv {
+			l = cmpLen(buf, pb, cur, l+1, lenLimit)
+			if lenBest < l {
 				lenBest = l
 				matches[n] = match{len: l, dist: delta - 1}
 				n++
@@ -522,9 +535,62 @@ func (mf *matchFinder) btFindFunc(lenLimit, pos uint32, cur int, curMatch uint32
 					return n
 				}
 			}
+			pv, cv = buf[pb+int(l)], buf[cur+int(l)]
 		}
 
-		if buf[pb+int(l)] < buf[cur+int(l)] {
+		if pv < cv {
+			son[ptr1] = curMatch
+			ptr1 = pair + 1
+			curMatch = son[ptr1]
+			len1 = l
+		} else {
+			son[ptr0] = curMatch
+			ptr0 = pair
+			curMatch = son[ptr0]
+			len0 = l
+		}
+	}
+}
+
+// btSkipFunc is bt_skip_func: btFindFunc without the matches.
+func (mf *matchFinder) btSkipFunc(lenLimit, pos uint32, cur int, curMatch uint32) {
+	son := mf.son
+	cyclicPos := mf.cyclicPos
+	cyclicSize := mf.cyclicSize
+	depth := mf.depth
+	buf := mf.buffer
+
+	ptr0 := int(cyclicPos<<1) + 1
+	ptr1 := int(cyclicPos << 1)
+	var len0, len1 uint32
+	for {
+		delta := pos - curMatch
+		if depth == 0 || delta >= cyclicSize {
+			son[ptr0] = emptyHash
+			son[ptr1] = emptyHash
+			return
+		}
+		depth--
+		idx := cyclicPos - delta
+		if delta > cyclicPos {
+			idx += cyclicSize
+		}
+		pair := int(idx << 1)
+		pb := cur - int(delta)
+		l := min(len0, len1)
+
+		pv, cv := buf[pb+int(l)], buf[cur+int(l)]
+		if pv == cv {
+			l = cmpLen(buf, pb, cur, l+1, lenLimit)
+			if l == lenLimit {
+				son[ptr1] = son[pair]
+				son[ptr0] = son[pair+1]
+				return
+			}
+			pv, cv = buf[pb+int(l)], buf[cur+int(l)]
+		}
+
+		if pv < cv {
 			son[ptr1] = curMatch
 			ptr1 = pair + 1
 			curMatch = son[ptr1]
@@ -552,6 +618,7 @@ func (mf *matchFinder) bt4Find(matches []match) uint32 {
 	mf.hash[h2] = pos
 	mf.hash[fix3HashSize+h3] = pos
 	mf.hash[fix4HashSize+h] = pos
+	mf.touch(cur + 1)
 
 	lenBest := uint32(1)
 	n := uint32(0)
@@ -570,7 +637,7 @@ func (mf *matchFinder) bt4Find(matches []match) uint32 {
 		lenBest = mf.memcmplen(cur, cur-int(delta2), lenBest, lenLimit)
 		matches[n-1].len = lenBest
 		if lenBest == lenLimit {
-			mf.btFindFunc(lenLimit, pos, cur, curMatch, nil, 0, 0, true)
+			mf.btSkipFunc(lenLimit, pos, cur, curMatch)
 			mf.movePos()
 			return n
 		}
@@ -578,7 +645,7 @@ func (mf *matchFinder) bt4Find(matches []match) uint32 {
 	if lenBest < 3 {
 		lenBest = 3
 	}
-	n = mf.btFindFunc(lenLimit, pos, cur, curMatch, matches, n, lenBest, false)
+	n = mf.btFindFunc(lenLimit, pos, cur, curMatch, matches, n, lenBest)
 	mf.movePos()
 	return n
 }
@@ -596,7 +663,7 @@ func (mf *matchFinder) bt4Skip(amount uint32) {
 		mf.hash[h2] = pos
 		mf.hash[fix3HashSize+h3] = pos
 		mf.hash[fix4HashSize+h] = pos
-		mf.btFindFunc(lenLimit, pos, cur, curMatch, nil, 0, 0, true)
+		mf.btSkipFunc(lenLimit, pos, cur, curMatch)
 		mf.movePos()
 	}
 }
